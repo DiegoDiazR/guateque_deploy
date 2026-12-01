@@ -190,12 +190,16 @@ class Catalogo
     {
         $joins = self::joinsPredio();
         // Lo pendiente del predio: vigencias sin pagar, sin anular, sin prescribir y sin exención.
-        $joins['deu'] = ['sql' => 'OUTER APPLY (SELECT COUNT(*) AS vigencias, SUM(x.total_calculo) AS valor, MIN(x.ultimo_anio) AS desde, MAX(x.ultimo_anio) AS hasta
-                                                  FROM predios_pagos x
-                                                 WHERE x.id_predio = p.id AND ISNULL(x.pagado, 0) = 0 AND ISNULL(x.anulada, 0) = 0
-                                                   AND ISNULL(x.prescrito, 0) = 0 AND ISNULL(x.exencion, 0) = 0) deu', 'dep' => []];
-        $joins['upg'] = ['sql' => 'OUTER APPLY (SELECT MAX(x.fecha_pago) AS fecha FROM predios_pagos x
-                                                 WHERE x.id_predio = p.id AND ISNULL(x.pagado, 0) <> 0 AND ISNULL(x.anulada, 0) = 0 AND x.fecha_pago IS NOT NULL) upg', 'dep' => []];
+        // Una sola pasada por predios_pagos, agrupada por predio. Con OUTER APPLY (una búsqueda por cada predio)
+        // "Predios con deuda" tardaba 16 s en Paipa (27.000 predios).
+        $joins['deu'] = ['sql' => 'LEFT JOIN (SELECT x.id_predio, COUNT(*) AS vigencias, SUM(x.total_calculo) AS valor, MIN(x.ultimo_anio) AS desde, MAX(x.ultimo_anio) AS hasta
+                                                FROM predios_pagos x
+                                               WHERE ISNULL(x.pagado, 0) = 0 AND ISNULL(x.anulada, 0) = 0
+                                                 AND ISNULL(x.prescrito, 0) = 0 AND ISNULL(x.exencion, 0) = 0
+                                               GROUP BY x.id_predio) deu ON deu.id_predio = p.id', 'dep' => []];
+        $joins['upg'] = ['sql' => 'LEFT JOIN (SELECT x.id_predio, MAX(x.fecha_pago) AS fecha FROM predios_pagos x
+                                               WHERE ISNULL(x.pagado, 0) <> 0 AND ISNULL(x.anulada, 0) = 0 AND x.fecha_pago IS NOT NULL
+                                               GROUP BY x.id_predio) upg ON upg.id_predio = p.id', 'dep' => []];
 
         $gd = 'Lo que debe';
         $columnas = self::columnasPredio() + [
