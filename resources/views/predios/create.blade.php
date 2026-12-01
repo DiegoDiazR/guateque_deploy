@@ -20,6 +20,9 @@
 <input type="hidden" id="tab" value="{{ $tab_current }}">
 @endif
 <input type="hidden" id="opcion" value='@json($opcion)'>
+{{-- El Operador solo consulta, factura y saca el paz y salvo (2026-11-30). Lo hace cumplir el servidor: middleware nooperador. --}}
+@php($soloOperador = \App\Http\Middleware\NoOperador::esOperador(request()))
+<input type="hidden" id="solo_operador" value="{{ $soloOperador ? 1 : 0 }}">
 <input type="hidden" id="max_fecha_descuentos" value='{{ $max_fecha_descuentos }}'>
 <input type="hidden" id="fecha_actual" value='{{ $fecha_actual }}'>
 <div class="container-fluid">
@@ -45,12 +48,17 @@
                     <div class="sttabs tabs-style-bar">
                         <nav>
                             <ul>
-                                <li id="li-section-bar-1" class="tab-current"><a href="#section-bar-1" class="sticon ti-pulse"><span>Nuevo predio</span></a></li>
-                                <li id="li-section-bar-2" class=""><a href="#section-bar-2" class="sticon icon-list"><span>Opciones de predios</span></a></li>
+                                {{-- "Predios" va de primera. El orden en el HTML no cambia (las pestañas se enlazan por posición con
+                                     las secciones de abajo); lo que cambia es el orden en que se ven. --}}
+                                @if(!$soloOperador)
+                                <li id="li-section-bar-1" class="" style="order: 2;"><a href="#section-bar-1" class="sticon ti-pulse"><span>Nuevo predio</span></a></li>
+                                @endif
+                                <li id="li-section-bar-2" class="tab-current" style="order: 1;"><a href="#section-bar-2" class="sticon icon-list"><span>Predios</span></a></li>
                             </ul>
                         </nav>
                         <div class="content-wrap">
-                            <section id="section-bar-1" class="content-current">
+                            @if(!$soloOperador)
+                            <section id="section-bar-1" class="">
                                 <div class="panel panel-inverse">
                                     <div class="panel-heading"><i  class="{{ $opcion->icono }}"></i>&nbsp;&nbsp;Informaci&oacute;n del predio</div>
                                     <div class="panel-wrapper collapse in" aria-expanded="true">
@@ -375,7 +383,8 @@
                                     </div>
                                 </div>
                             </section>
-                            <section id="section-bar-2" class="">
+                            @endif
+                            <section id="section-bar-2" class="content-current">
                                 <div id="div_table" class="row">
                                     <div class="col-lg-12">
                                         <div class="well">
@@ -401,7 +410,7 @@
                                                             </select>
                                                         </div>
                                                     </div>
-                                                    <div class="col-lg-offset-2 col-lg-6 col-md-offset-2 col-md-6 col-sm-12 col-xs-12">
+                                                    <div class="col-lg-offset-2 col-lg-6 col-md-offset-2 col-md-6 col-sm-12 col-xs-12"{!! $soloOperador ? ' style="display: none;"' : '' !!}>
                                                         <div class="btn-group">
                                                             <label class="control-label">Otras operaciones...</label><br />
                                                             <button aria-expanded="false" data-toggle="dropdown" class="btn btn-default btn-outline dropdown-toggle waves-effect waves-light batch_element" style="height: 38px;{{ $batchs ? print('display: none;') : ''}}" type="button"> <i class="fa fa-gears m-r-5"></i> <span class="caret"></span></button>
@@ -859,6 +868,8 @@
 @endsection
 
 @section('buttons')
+{{-- El Operador no trae estos accesos (datos del predio, propietarios, abonos, procesos, estado de cuenta): solo factura y paz y salvo. --}}
+@if(!\App\Http\Middleware\NoOperador::esOperador(request()))
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-basicos" data-backdrop="static" data-keyboard="false" href="#" title="Datos b&aacute;sicos predios">
         <span class="hidden-xs">DBP</span> <i class="icon-home"></i>
@@ -899,6 +910,7 @@
         <span class="hidden-xs">EC</span> <i class="icon-calculator"></i>
     </a>
 </li>
+@endif
 @endsection
 
 @section('modales')

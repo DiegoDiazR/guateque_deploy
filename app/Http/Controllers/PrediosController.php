@@ -90,10 +90,8 @@ class PrediosController extends Controller
                             ->where('anio', $currentYear)
                             ->first();
 
-        $tab_current = 'li-section-bar-1';
-        if ($request->has('page')) {
-            $tab_current = 'li-section-bar-2';
-        }
+        // La pantalla abre en "Predios" (2026-11-30); "Nuevo predio" es la segunda pestaña.
+        $tab_current = 'li-section-bar-2';
 
         //$request->session()->put('display_buttons', '1');
 

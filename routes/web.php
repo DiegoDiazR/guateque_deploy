@@ -14,6 +14,7 @@ use App\Http\Controllers\DescuentosController;
 use App\Http\Controllers\ErrorRequestController;
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\PagosController;
+use App\Http\Controllers\InformeGeneralController;
 use App\Http\Controllers\PrediosController;
 use App\Http\Controllers\TarifasPredialController;
 use App\Http\Controllers\TasasInteresController;
@@ -172,10 +173,10 @@ Route::get('/export-pagos/{fechainicial}/{fechafinal}/{bancoinicial}/{bancofinal
 Route::get('registro_predios/{id}', [PrediosController::class, 'create'])->middleware('checkdb');
 Route::get('registro_predios', [ErrorRequestController::class, 'error_request'])->middleware('checkdb');
 
-Route::post('create_predios', [PrediosController::class, 'store'])->name('predios.create_predios')->middleware('checkdb');
-Route::post('update_predios', [PrediosController::class, 'update'])->name('predios.update_predios')->middleware('checkdb');
-Route::post('delete_predios', [PrediosController::class, 'destroy'])->name('predios.delete_predios')->middleware('checkdb');
-Route::post('prescribe_predios', [PrediosController::class, 'prescribe'])->name('predios.prescribe_predios')->middleware('checkdb');
+Route::post('create_predios', [PrediosController::class, 'store'])->name('predios.create_predios')->middleware(['checkdb', 'nooperador']);
+Route::post('update_predios', [PrediosController::class, 'update'])->name('predios.update_predios')->middleware(['checkdb', 'nooperador']);
+Route::post('delete_predios', [PrediosController::class, 'destroy'])->name('predios.delete_predios')->middleware(['checkdb', 'nooperador']);
+Route::post('prescribe_predios', [PrediosController::class, 'prescribe'])->name('predios.prescribe_predios')->middleware(['checkdb', 'nooperador']);
 
 Route::get('/show/predios_datos', [PrediosController::class, 'show_predios_datos']);
 Route::get('generate_factura_pdf/{id}/{tmp}/{anios}/{fecha_pago}/{informativa}/{propietario}/{vigencias}', [PrediosController::class, 'generate_factura_pdf'])->middleware('checkdb');
@@ -198,25 +199,30 @@ Route::get('/export-excel-prescripciones/{fechainicial}/{fechafinal}',[PrediosCo
 Route::get('/export-excel-avaluos/{idpredio}',[PrediosController::class, 'exportExcelAvaluos']);
 Route::get('/export-excel-estado-cuenta/{idpredio}',[PrediosController::class, 'exportExcelEstadoCuenta']);
 Route::get('/informes', [PrediosController::class, 'informesIndex']);
+// Informe general (2026-11-30): se arma libremente desde la pantalla de Informes. Solo el Administrador.
+Route::post('/informes/general/catalogo', [InformeGeneralController::class, 'catalogo'])->middleware('checkdb');
+Route::post('/informes/general/vista', [InformeGeneralController::class, 'vista'])->middleware('checkdb');
+Route::post('/informes/general/excel', [InformeGeneralController::class, 'excel'])->middleware('checkdb');
+Route::post('/informes/general/pdf', [InformeGeneralController::class, 'pdf'])->middleware('checkdb');
 Route::get('/export-excel-recaudo-car/{fechainicial}/{fechafinal}/{bancoinicial}/{bancofinal}', [PrediosController::class, 'exportExcelRecaudoCAR']);
 Route::get('/export-pdf-recaudo-car/{fechainicial}/{fechafinal}/{bancoinicial}/{bancofinal}', [PrediosController::class, 'exportPdfRecaudoCAR']);
 
 //datos_basicos
-Route::post('/store/predios_datos_basicos', [PrediosController::class, 'store_predios_datos_basicos']);
+Route::post('/store/predios_datos_basicos', [PrediosController::class, 'store_predios_datos_basicos'])->middleware('nooperador');
 //datos_propietarios
-Route::post('/store/predios_datos_propietarios', [PrediosController::class, 'store_predios_datos_propietarios']);
-Route::post('/store/predios_propietarios_jerarquia', [PrediosController::class, 'store_predios_propietarios_jerarquia']);
-Route::post('/store/predios_propietarios_delete', [PrediosController::class, 'store_predios_propietarios_delete']);
+Route::post('/store/predios_datos_propietarios', [PrediosController::class, 'store_predios_datos_propietarios'])->middleware('nooperador');
+Route::post('/store/predios_propietarios_jerarquia', [PrediosController::class, 'store_predios_propietarios_jerarquia'])->middleware('nooperador');
+Route::post('/store/predios_propietarios_delete', [PrediosController::class, 'store_predios_propietarios_delete'])->middleware('nooperador');
 //datos_calculo
-Route::post('/store/predios_datos_calculo', [PrediosController::class, 'store_predios_datos_calculo']);
+Route::post('/store/predios_datos_calculo', [PrediosController::class, 'store_predios_datos_calculo'])->middleware('nooperador');
 //datos_pagos
 //Route::post('/store/predios_datos_pagos', [PrediosController::class, 'store_predios_datos_pagos']);
 //datos_acuerdos_pago
-Route::post('/store/predios_datos_acuerdos_pago', [PrediosController::class, 'store_predios_datos_acuerdos_pago']);
+Route::post('/store/predios_datos_acuerdos_pago', [PrediosController::class, 'store_predios_datos_acuerdos_pago'])->middleware('nooperador');
 //datos_abonos
-Route::post('/store/predios_datos_abonos', [PrediosController::class, 'store_predios_datos_abonos']);
+Route::post('/store/predios_datos_abonos', [PrediosController::class, 'store_predios_datos_abonos'])->middleware('nooperador');
 //procesos_historicos
-Route::post('/store/predios_datos_procesos_historicos', [PrediosController::class, 'store_predios_datos_procesos_historicos']);
+Route::post('/store/predios_datos_procesos_historicos', [PrediosController::class, 'store_predios_datos_procesos_historicos'])->middleware('nooperador');
 
 //PrediosExencionesController
 Route::get('registro_exencion/{id}', [PrediosExencionesController::class, 'create'])->middleware('checkdb');

@@ -2,7 +2,11 @@
 
 @section('content')
 
+@php($igPermitido = \App\Http\Controllers\InformeGeneralController::permitido(request()))
 @push('scripts')
+    @if($igPermitido)
+    <script src="{!! asset('theme/js/customjs/informe_general.js') !!}?v={{ @filemtime(public_path('theme/js/customjs/informe_general.js')) ?: 1 }}"></script>
+    @endif
     <script>
         $(document).ready(function() {
             $('.datepicker').datepicker({
@@ -57,7 +61,7 @@
 <div class="container-fluid">
     <div class="row bg-title">
         <div class="col-lg-5 col-md-8 col-sm-12 col-xs-12">
-            <h4 class="page-title">Informes de Recaudo</h4>
+            <h4 class="page-title">Informes</h4>
         </div>
         <div class="col-lg-7 col-md-4 col-sm-12 col-xs-12">
             <ol class="breadcrumb">
@@ -72,11 +76,21 @@
                     <div class="sttabs tabs-style-bar">
                         <nav>
                             <ul>
+                                @if($igPermitido)
+                                <li class="tab-current"><a href="#section-general" class="sticon ti-layout-list-thumb"><span>Informe general</span></a></li>
+                                <li class=""><a href="#section-bar-1" class="sticon ti-pie-chart"><span>Recaudo Predial y CAR</span></a></li>
+                                @else
                                 <li class="tab-current"><a href="#section-bar-1" class="sticon ti-pie-chart"><span>Generar Informe de Recaudo Predial y CAR</span></a></li>
+                                @endif
                             </ul>
                         </nav>
                         <div class="content-wrap">
-                            <section id="section-bar-1" class="content-current">
+                            @if($igPermitido)
+                            <section id="section-general" class="content-current">
+                                @include('informes._general')
+                            </section>
+                            @endif
+                            <section id="section-bar-1" class="{{ $igPermitido ? '' : 'content-current' }}">
                                 <div class="panel panel-inverse">
                                     <div class="panel-heading"><i class="fa fa-file-excel-o"></i>&nbsp;&nbsp;Par&aacute;metros del Informe</div>
                                     <div class="panel-wrapper collapse in" aria-expanded="true">

@@ -1893,6 +1893,18 @@ function getPredio(id_predio, showBlock, getData) {
                                   '&nbsp;&nbsp;') : '' ) +
                                   '<button type="button" data-toggle="tooltip" data-placement="bottom" title="Anular predio" ide="' + predio.id + '" class="delete_row btn btn-danger" req_res="' + opcion.resolucion_elimina + '" msg="¿Está seguro/a que desea anular el predio?" ' + disabledBtnElimina + '><i class="fa fa-trash-o"></i></button>';
 
+                // El Operador solo genera la factura y el paz y salvo (2026-11-30). Con el predio al día, solo el paz y salvo.
+                var soloOperador = $('#solo_operador').val() === '1';
+                if (soloOperador) {
+                    var botonesFila = $('<div>' + htmlBotones + '</div>');
+                    var botonFactura = botonesFila.find('.download_factura_row').prop('outerHTML');
+                    var botonPaz = botonesFila.find('.download_paz_row').prop('outerHTML');
+                    htmlBotones = (global_ya_pagado ? '' : botonFactura + '&nbsp;&nbsp;') + botonPaz;
+                    td_2.removeClass('edit_row');
+                    td_3.removeClass('edit_row');
+                    tr.css('cursor', 'default');
+                }
+
                 td_4.html(htmlBotones);
                 tr.append(td_1).append(td_2).append(td_3).append(td_4);
                 $('#myTable').find('tbody').append(tr);
