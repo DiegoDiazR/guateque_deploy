@@ -238,7 +238,8 @@
                     <th>INT.<br />CAR</th>
                     @endif
                     <th>TASA<br />BOMBERIL</th>
-                    <th>DESCUENTO<br />IMP</th>
+                    {{-- Guateque, 2026-12-02: el descuento es el del Acuerdo municipal 017 de 2026 (pedido de la Alcaldía). --}}
+                    <th>Descuento<br />Acuerdo 017<br />de 2026</th>
                     <th>Otros</th>
                     <th>TOTAL</th>
                 </tr>
