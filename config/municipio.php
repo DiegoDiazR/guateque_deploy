@@ -52,7 +52,8 @@ return [
     // secretaria, dependencia, sistema, desarrollador, color, color_oscuro, color_acento,
     // telefono, correo, direccion, horario, nit, portal, portal_texto, enlaces ('texto' => 'url'),
     // logo_completo (imagen del encabezado que ya trae el nombre escrito), escudo (pie y
-    // favicon), fondo (foto del login), validacion_titulo y validacion_correo (pie de la
+    // favicon), fondo (foto del login), login_estilo ('claro': la foto a todo color con el velo solo bajo el
+    // texto y las ondas de color en las esquinas; sin la clave, el velo cubre toda la foto), validacion_titulo y validacion_correo (pie de la
     // validación pública del QR).
     'perfiles' => [
 
@@ -84,7 +85,8 @@ return [
         'sutatenza'    => ['ciudad' => 'Sutatenza',    'departamento' => 'Boyacá'],
         'lacapilla'    => ['ciudad' => 'La Capilla',   'departamento' => 'Boyacá'],
         // Santa Rosa de Viterbo: foto de la plaza y la iglesia en el login (pedido de la Alcaldía, 2026-12-03).
-        'santarosa'    => ['ciudad' => 'Santa Rosa de Viterbo', 'departamento' => 'Boyacá', 'fondo' => 'img/santarosa/fondo-santarosa.jpg'],
+        'santarosa'    => ['ciudad' => 'Santa Rosa de Viterbo', 'departamento' => 'Boyacá', 'fondo' => 'img/santarosa/fondo-santarosa.jpg',
+                           'login_estilo' => 'claro'],
         'villadeleyva' => ['ciudad' => 'Villa de Leyva', 'departamento' => 'Boyacá'],
         'sesquile'     => ['ciudad' => 'Sesquilé',     'departamento' => 'Cundinamarca'],
     ],
