@@ -83,7 +83,8 @@ return [
         'guateque'     => ['ciudad' => 'Guateque',     'departamento' => 'Boyacá'],
         'sutatenza'    => ['ciudad' => 'Sutatenza',    'departamento' => 'Boyacá'],
         'lacapilla'    => ['ciudad' => 'La Capilla',   'departamento' => 'Boyacá'],
-        'santarosa'    => ['ciudad' => 'Santa Rosa de Viterbo', 'departamento' => 'Boyacá'],
+        // Santa Rosa de Viterbo: foto de la plaza y la iglesia en el login (pedido de la Alcaldía, 2026-12-03).
+        'santarosa'    => ['ciudad' => 'Santa Rosa de Viterbo', 'departamento' => 'Boyacá', 'fondo' => 'img/santarosa/fondo-santarosa.jpg'],
         'villadeleyva' => ['ciudad' => 'Villa de Leyva', 'departamento' => 'Boyacá'],
         'sesquile'     => ['ciudad' => 'Sesquilé',     'departamento' => 'Cundinamarca'],
     ],
