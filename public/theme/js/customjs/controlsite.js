@@ -1893,13 +1893,23 @@ function getPredio(id_predio, showBlock, getData) {
                                   '&nbsp;&nbsp;') : '' ) +
                                   '<button type="button" data-toggle="tooltip" data-placement="bottom" title="Anular predio" ide="' + predio.id + '" class="delete_row btn btn-danger" req_res="' + opcion.resolucion_elimina + '" msg="¿Está seguro/a que desea anular el predio?" ' + disabledBtnElimina + '><i class="fa fa-trash-o"></i></button>';
 
-                // El Operador solo genera la factura y el paz y salvo (2026-11-30). Con el predio al día, solo el paz y salvo.
-                var soloOperador = $('#solo_operador').val() === '1';
-                if (soloOperador) {
-                    var botonesFila = $('<div>' + htmlBotones + '</div>');
-                    var botonFactura = botonesFila.find('.download_factura_row').prop('outerHTML');
-                    var botonPaz = botonesFila.find('.download_paz_row').prop('outerHTML');
-                    htmlBotones = (global_ya_pagado ? '' : botonFactura + '&nbsp;&nbsp;') + botonPaz;
+                // Botones según el rol (pantalla Roles, 2026-12-07). Factura y paz y salvo siempre; el resto, si el rol lo tiene.
+                var permisosPredio = {};
+                try { permisosPredio = JSON.parse($('#permisos_predio').val() || '{}'); } catch (e) { permisosPredio = {}; }
+                var botonesPermitidos = [];
+                var botonesFila = $('<div>' + htmlBotones + '</div>');
+                botonesFila.children('button').each(function() {
+                    var b = $(this);
+                    if ((b.hasClass('modify_row') && !permisosPredio.editar) ||
+                        (b.hasClass('acuerdos_row') && !permisosPredio.editar) ||
+                        (b.hasClass('delete_row') && !permisosPredio.anular) ||
+                        (b.hasClass('download_factura_row') && global_ya_pagado && !permisosPredio.editar)) {
+                        return;
+                    }
+                    botonesPermitidos.push(b.prop('outerHTML'));
+                });
+                htmlBotones = botonesPermitidos.join('&nbsp;&nbsp;');
+                if (!permisosPredio.editar) {
                     td_2.removeClass('edit_row');
                     td_3.removeClass('edit_row');
                     tr.css('cursor', 'default');

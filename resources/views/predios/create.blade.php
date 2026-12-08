@@ -20,9 +20,10 @@
 <input type="hidden" id="tab" value="{{ $tab_current }}">
 @endif
 <input type="hidden" id="opcion" value='@json($opcion)'>
-{{-- El Operador solo consulta, factura y saca el paz y salvo (2026-11-30). Lo hace cumplir el servidor: middleware nooperador. --}}
-@php($soloOperador = \App\Http\Middleware\NoOperador::esOperador(request()))
-<input type="hidden" id="solo_operador" value="{{ $soloOperador ? 1 : 0 }}">
+{{-- Acciones según el rol (2026-12-07, pantalla Roles). Factura y paz y salvo los tiene todo el que entra a Predios.
+     Lo hace cumplir el servidor: middleware permiso:<clave>. --}}
+@php($permisosPredio = \App\Support\Permisos::mapaPredios())
+<input type="hidden" id="permisos_predio" value='@json($permisosPredio)'>
 <input type="hidden" id="max_fecha_descuentos" value='{{ $max_fecha_descuentos }}'>
 <input type="hidden" id="fecha_actual" value='{{ $fecha_actual }}'>
 <div class="container-fluid">
@@ -50,14 +51,14 @@
                             <ul>
                                 {{-- "Predios" va de primera. El orden en el HTML no cambia (las pestañas se enlazan por posición con
                                      las secciones de abajo); lo que cambia es el orden en que se ven. --}}
-                                @if(!$soloOperador)
+                                @if($permisosPredio['crear'])
                                 <li id="li-section-bar-1" class="" style="order: 2;"><a href="#section-bar-1" class="sticon ti-pulse"><span>Nuevo predio</span></a></li>
                                 @endif
                                 <li id="li-section-bar-2" class="tab-current" style="order: 1;"><a href="#section-bar-2" class="sticon icon-list"><span>Predios</span></a></li>
                             </ul>
                         </nav>
                         <div class="content-wrap">
-                            @if(!$soloOperador)
+                            @if($permisosPredio['crear'])
                             <section id="section-bar-1" class="">
                                 <div class="panel panel-inverse">
                                     <div class="panel-heading"><i  class="{{ $opcion->icono }}"></i>&nbsp;&nbsp;Informaci&oacute;n del predio</div>
@@ -410,7 +411,7 @@
                                                             </select>
                                                         </div>
                                                     </div>
-                                                    <div class="col-lg-offset-2 col-lg-6 col-md-offset-2 col-md-6 col-sm-12 col-xs-12"{!! $soloOperador ? ' style="display: none;"' : '' !!}>
+                                                    <div class="col-lg-offset-2 col-lg-6 col-md-offset-2 col-md-6 col-sm-12 col-xs-12"{!! $permisosPredio['consultas'] ? '' : ' style="display: none;"' !!}>
                                                         <div class="btn-group">
                                                             <label class="control-label">Otras operaciones...</label><br />
                                                             <button aria-expanded="false" data-toggle="dropdown" class="btn btn-default btn-outline dropdown-toggle waves-effect waves-light batch_element" style="height: 38px;{{ $batchs ? print('display: none;') : ''}}" type="button"> <i class="fa fa-gears m-r-5"></i> <span class="caret"></span></button>
@@ -868,18 +869,21 @@
 @endsection
 
 @section('buttons')
-{{-- El Operador no trae estos accesos (datos del predio, propietarios, abonos, procesos, estado de cuenta): solo factura y paz y salvo. --}}
-@if(!\App\Http\Middleware\NoOperador::esOperador(request()))
+{{-- Cada acceso sale según el rol (pantalla Roles, 2026-12-07). --}}
+@if($permisosPredio['editar'])
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-basicos" data-backdrop="static" data-keyboard="false" href="#" title="Datos b&aacute;sicos predios">
         <span class="hidden-xs">DBP</span> <i class="icon-home"></i>
     </a>
 </li>
+@endif
+@if($permisosPredio['propietarios'])
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-propietarios" data-backdrop="static" data-keyboard="false" href="#" title="Datos propietarios">
         <span class="hidden-xs">DP</span> <i class="icon-people"></i>
     </a>
 </li>
+@endif
 {{-- <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-calculo" data-backdrop="static" data-keyboard="false" href="#" title="Datos c&aacute;lculo">
         <span class="hidden-xs">DC</span> <i class="icon-calculator"></i>
@@ -895,16 +899,21 @@
         <span class="hidden-xs">DAP</span> <i class="icon-book-open"></i>
     </a>
 </li> --}}
+@if($permisosPredio['abonos'])
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-abonos" data-backdrop="static" data-keyboard="false" href="#" title="Datos abonos">
         <span class="hidden-xs">DA</span> <i class="icon-flag"></i>
     </a>
 </li>
+@endif
+@if($permisosPredio['procesos'])
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-procesos-historicos" data-backdrop="static" data-keyboard="false" href="#" title="Procesos e hist&oacute;ricos">
         <span class="hidden-xs">P&H</span> <i class="icon-layers"></i>
     </a>
 </li>
+@endif
+@if($permisosPredio['consultas'])
 <li class="mega-dropdown buttonTareas">
     <a class="waves-effect waves-light" data-tooltip="tooltip" data-placement="bottom" data-toggle="modal" data-target="#modal-datos-estado-cuenta" data-backdrop="static" data-keyboard="false" href="#" title="Estado de cuenta">
         <span class="hidden-xs">EC</span> <i class="icon-calculator"></i>

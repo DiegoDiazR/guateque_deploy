@@ -33,6 +33,11 @@
     <div class="row">
         <div class="col-sm-12">
             <div class="white-box">
+                {{-- Archivo plano de resoluciones del IGAC (2026-12-07). --}}
+                <div class="alert alert-info" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <span><i class="fa fa-upload"></i>&nbsp; Para cargar el archivo de resoluciones que manda el IGAC (TXT y PDF), revisar cada resoluci&oacute;n y aplicarla a los predios:</span>
+                    <a href="{{ route('igac.archivo') }}" class="btn btn-info" style="color: #fff;"><i class="fa fa-folder-open"></i>&nbsp; Archivo del IGAC</a>
+                </div>
                 @if(!$tabla_compatible)
                 <div class="estado-aviso" role="status">
                     <span class="estado-aviso-icono"><i class="fa fa-info"></i></span>

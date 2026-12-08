@@ -64,5 +64,8 @@ class Kernel extends HttpKernel
         'verified' => \Illuminate\Auth\Middleware\EnsureEmailIsVerified::class,
         'checkdb' => \App\Http\Middleware\CheckDbConnectivity::class,
         'nooperador' => \App\Http\Middleware\NoOperador::class,
+        'permiso' => \App\Http\Middleware\Permiso::class,
+        'opcion' => \App\Http\Middleware\OpcionMenu::class,
+        'sesion' => \App\Http\Middleware\ConSesion::class,
     ];
 }
