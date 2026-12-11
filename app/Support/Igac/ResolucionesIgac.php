@@ -125,13 +125,39 @@ class ResolucionesIgac
                 group by resolucion", [$idCargue, $idCargue, $idCargue]));
             $prediosTotal = 0;
             foreach ($grupos as $g) {
+                // Ya aplicada en otro cargue: esta copia queda como repetida (no se aplica dos veces).
+                // Solo pendiente en otro cargue: el archivo nuevo la reemplaza (sirve para volver a cargar un archivo
+                // que se leyó mal); la vieja queda como reemplazada y ya no se puede aplicar.
                 $yaEsta = DB::table('igac_resoluciones')->where('resolucion', $g->resolucion)
-                    ->where('id_cargue', '<>', $idCargue)->whereIn('estado', ['pendiente', 'aplicada'])->exists();
+                    ->where('id_cargue', '<>', $idCargue)->where('estado', 'aplicada')->exists();
+                $heredado = [];
+                if (!$yaEsta) {
+                    $viejas = DB::table('igac_resoluciones')->where('resolucion', $g->resolucion)->where('id_cargue', '<>', $idCargue)
+                        ->where('estado', 'pendiente')->orderByDesc('id')->get();
+                    // El PDF ya subido (con su fecha y asunto) pasa al archivo nuevo: no hay que volver a subirlo.
+                    foreach ($viejas as $v) {
+                        $origen = $v->pdf ? self::carpetaPdf($v->id_cargue) . '/' . basename($v->pdf) : null;
+                        if ($origen && is_file($origen)) {
+                            $carpeta = self::carpetaPdf($idCargue);
+                            if (!is_dir($carpeta)) {
+                                mkdir($carpeta, 0775, true);
+                            }
+                            if (copy($origen, $carpeta . '/' . basename($v->pdf))) {
+                                $heredado = ['pdf' => basename($v->pdf), 'fecha' => $v->fecha, 'asunto' => $v->asunto];
+                                break;
+                            }
+                        }
+                    }
+                    if ($viejas->isNotEmpty()) {
+                        DB::table('igac_resoluciones')->whereIn('id', $viejas->pluck('id')->all())
+                            ->update(['estado' => 'reemplazada', 'updated_at' => now()]);
+                    }
+                }
                 DB::table('igac_resoluciones')->insert([
                     'id_cargue' => $idCargue, 'resolucion' => $g->resolucion, 'radicacion' => $g->radicacion,
                     'tipo_tramite' => $g->tipo_tramite, 'clase_mutacion' => $g->clase_mutacion, 'predios' => $g->predios,
                     'estado' => $yaEsta ? 'repetida' : 'pendiente', 'created_at' => now(), 'updated_at' => now(),
-                ]);
+                ] + $heredado);
                 $prediosTotal += $g->predios;
             }
             DB::table('igac_cargues')->where('id', $idCargue)->update([
@@ -474,6 +500,8 @@ class ResolucionesIgac
         // Una aplicada no se vuelve a aplicar; la pantalla ya lo dice con su propio mensaje, no hace falta un aviso más.
         if ($res->estado === 'repetida') {
             $problemas[] = 'Esta resolución ya estaba cargada en otro archivo.';
+        } elseif ($res->estado === 'reemplazada') {
+            $problemas[] = 'Esta resolución se volvió a cargar en un archivo más reciente: revísela y aplíquela desde ese archivo.';
         } elseif (!in_array($res->estado, ['pendiente', 'aplicada'], true)) {
             $problemas[] = 'La resolución está ' . $res->estado . '.';
         }

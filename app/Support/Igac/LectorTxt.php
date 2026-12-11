@@ -155,10 +155,55 @@ class LectorTxt
         return $r;
     }
 
-    /** Convierte una línea del IGAC (Latin-1) a UTF-8 si hace falta. */
+    /**
+     * Convierte una línea del IGAC a UTF-8 si hace falta.
+     *
+     * El IGAC manda el archivo en Latin-1, pero puede llegar también en UTF-8 (por ejemplo, si alguien lo abrió y lo
+     * guardó de nuevo). Si un archivo en UTF-8 se leyó como Latin-1, cada Ñ o tilde llega como dos letras ("Ã‘") y
+     * todas las columnas siguientes de la línea se corren (cédula, dirección, áreas, avalúo). Eso se repara aquí.
+     */
     public static function aUtf8($linea)
     {
-        return mb_check_encoding($linea, 'UTF-8') ? $linea : mb_convert_encoding($linea, 'UTF-8', 'ISO-8859-1');
+        $linea = (string) $linea;
+        if (!mb_check_encoding($linea, 'UTF-8')) {
+            return mb_convert_encoding($linea, 'UTF-8', 'ISO-8859-1');
+        }
+        return self::repararDobleCodificacion($linea);
+    }
+
+    /** Caracteres de Windows-1252 (lo que usa el navegador al leer "ISO-8859-1") entre 0x80 y 0x9F. */
+    const CP1252 = [
+        0x20AC => 0x80, 0x201A => 0x82, 0x0192 => 0x83, 0x201E => 0x84, 0x2026 => 0x85, 0x2020 => 0x86, 0x2021 => 0x87,
+        0x02C6 => 0x88, 0x2030 => 0x89, 0x0160 => 0x8A, 0x2039 => 0x8B, 0x0152 => 0x8C, 0x017D => 0x8E, 0x2018 => 0x91,
+        0x2019 => 0x92, 0x201C => 0x93, 0x201D => 0x94, 0x2022 => 0x95, 0x2013 => 0x96, 0x2014 => 0x97, 0x02DC => 0x98,
+        0x2122 => 0x99, 0x0161 => 0x9A, 0x203A => 0x9B, 0x0153 => 0x9C, 0x017E => 0x9E, 0x0178 => 0x9F,
+    ];
+
+    /**
+     * "IVAÃ‘EZ" -> "IVAÑEZ". Se devuelve cada letra a su byte (Latin-1 / Windows-1252) y, si lo que resulta es UTF-8
+     * válido con letras especiales, era una línea leída dos veces. Una línea normal con Ñ no pasa esta prueba
+     * (el byte de la Ñ sola no es UTF-8 válido), así que no se toca.
+     */
+    public static function repararDobleCodificacion($linea)
+    {
+        if (!preg_match('/[\x{00C2}-\x{00F4}]/u', $linea)) {
+            return $linea;
+        }
+        $bytes = '';
+        foreach (preg_split('//u', $linea, -1, PREG_SPLIT_NO_EMPTY) as $letra) {
+            $cp = mb_ord($letra, 'UTF-8');
+            if ($cp < 0x100) {
+                $bytes .= chr($cp);
+            } elseif (isset(self::CP1252[$cp])) {
+                $bytes .= chr(self::CP1252[$cp]);
+            } else {
+                return $linea;
+            }
+        }
+        if ($bytes === $linea || !mb_check_encoding($bytes, 'UTF-8') || !preg_match('/[\x80-\xFF]/', $bytes)) {
+            return $linea;
+        }
+        return $bytes;
     }
 
     /** Fecha de la resolución tomada del PDF del IGAC (texto "(dd/mm/aaaa)Tj" dentro de un flujo comprimido). */

@@ -25,7 +25,7 @@ class IgacArchivoController extends Controller
         $idOpcion = DB::table('opciones')->where('url', 'registro_resolucion_igac')->value('id');
         $opcion = DB::table('opciones')->where('id', $idOpcion)->first();
         if (!ResolucionesIgac::instalado()) {
-            return view('ResolucionesIgac.archivo', ['opcion' => $opcion, 'instalado' => false, 'cargues' => collect(),
+            return view('ResolucionesIgac.archivo', ['opcion' => $opcion, 'instalado' => false, 'cargues' => collect(), 'aplicadas' => collect(),
                 'cargue' => null, 'resoluciones' => collect(), 'puedeAplicar' => false, 'resumen' => []]);
         }
         $cargues = DB::table('igac_cargues')->orderByDesc('id')->limit(15)->get();
@@ -36,7 +36,16 @@ class IgacArchivoController extends Controller
             : collect();
         $resumen = $resoluciones->groupBy('estado')->map->count()->all();
 
+        // Listado de las resoluciones que ya se aplicaron a los predios (de todos los archivos), la más reciente primero.
+        $aplicadas = DB::table('igac_resoluciones as r')
+            ->leftJoin('usuarios as u', 'u.id', '=', 'r.id_usuario')
+            ->where('r.estado', 'aplicada')
+            ->orderByDesc('r.aplicada_en')->orderByDesc('r.id')
+            ->select('r.id', 'r.resolucion', 'r.fecha', 'r.asunto', 'r.predios', 'r.pdf', 'r.aplicada_en', 'u.nombres', 'u.apellidos')
+            ->get();
+
         return view('ResolucionesIgac.archivo', [
+            'aplicadas' => $aplicadas,
             'opcion' => $opcion,
             'instalado' => true,
             'cargues' => $cargues,
@@ -109,7 +118,8 @@ class IgacArchivoController extends Controller
         });
     }
 
-    public function verPdf($id)
+    /** Abre el PDF en el navegador; con ?descargar=1 lo baja como archivo. */
+    public function verPdf(Request $request, $id)
     {
         $res = DB::table('igac_resoluciones')->where('id', (int) $id)->first();
         $ruta = $res && $res->pdf ? ResolucionesIgac::carpetaPdf($res->id_cargue) . '/' . basename($res->pdf) : null;
@@ -117,7 +127,7 @@ class IgacArchivoController extends Controller
             abort(404);
         }
         return response()->file($ruta, ['Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="' . basename($res->pdf) . '"']);
+            'Content-Disposition' => ($request->query('descargar') ? 'attachment' : 'inline') . '; filename="' . basename($res->pdf) . '"']);
     }
 
     public function detalle($id)

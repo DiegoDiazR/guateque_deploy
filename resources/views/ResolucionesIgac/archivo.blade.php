@@ -8,7 +8,7 @@
     .igac-estado { display: inline-block; border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
     .igac-estado.pendiente { background: #fff4e0; color: #8a5a00; }
     .igac-estado.aplicada { background: #e3f6ec; color: #1d6b40; }
-    .igac-estado.repetida { background: #eceff1; color: #546e7a; }
+    .igac-estado.repetida, .igac-estado.reemplazada { background: #eceff1; color: #546e7a; }
     .igac-tabla td, .igac-tabla th { vertical-align: middle !important; }
     .igac-tabla tr.sel td { background: #eef8fd; }
     .igac-progreso { margin-top: 10px; font-size: 13px; color: #45525a; min-height: 20px; }
@@ -28,7 +28,7 @@
     .igac-cambios .antes { text-decoration: line-through; color: #a0522d; }
     .igac-cambios .despues { color: #1d6b40; font-weight: 600; }
     .igac-aviso { font-size: 13px; color: #8a5a00; margin-top: 6px; }
-    .igac-num { font-variant-numeric: tabular-nums; }
+    .igac-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     #igac-detalle .modal-dialog { width: 96%; max-width: 1100px; }
 </style>
 <div class="container-fluid">
@@ -103,6 +103,7 @@
                         <span class="igac-chip">{{ $resumen['pendiente'] ?? 0 }} pendientes</span>
                         <span class="igac-chip">{{ $resumen['aplicada'] ?? 0 }} aplicadas</span>
                         @if(!empty($resumen['repetida']))<span class="igac-chip">{{ $resumen['repetida'] }} ya cargadas antes</span>@endif
+                        @if(!empty($resumen['reemplazada']))<span class="igac-chip">{{ $resumen['reemplazada'] }} reemplazadas por un archivo m&aacute;s reciente</span>@endif
                         <span class="igac-chip">{{ $resoluciones->whereNull('pdf')->count() }} sin PDF</span>
                     </div>
                     @if($cargue->estado !== 'listo')
@@ -119,8 +120,43 @@
                                     <td class="igac-num">{{ $r->fecha ? \Carbon\Carbon::parse($r->fecha)->format('d/m/Y') : '—' }}</td>
                                     <td style="font-size: 13px;">{{ $r->asunto ? \Illuminate\Support\Str::limit(preg_replace('/^POR MEDIO DE LA CUAL (SE )?/i', '', $r->asunto), 70) : ($r->pdf ? 'Asunto no legible en el PDF' : 'Sin PDF') }}</td>
                                     <td class="text-right igac-num">{{ $r->predios }}</td>
-                                    <td><span class="igac-estado {{ $r->estado }}">{{ ['pendiente' => 'Pendiente', 'aplicada' => 'Aplicada', 'repetida' => 'Ya cargada'][$r->estado] ?? $r->estado }}</span></td>
+                                    <td><span class="igac-estado {{ $r->estado }}">{{ ['pendiente' => 'Pendiente', 'aplicada' => 'Aplicada', 'repetida' => 'Ya cargada', 'reemplazada' => 'Reemplazada'][$r->estado] ?? $r->estado }}</span></td>
                                     <td class="text-right"><button type="button" class="btn btn-sm btn-default btn-outline igac-ver" data-id="{{ $r->id }}">Revisar</button></td>
+                                </tr>
+                            @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
+
+            <div class="white-box" id="igac-aplicadas">
+                <h3 class="box-title m-b-10">Resoluciones aplicadas</h3>
+                @if($aplicadas->isEmpty())
+                    <p class="text-muted">Todav&iacute;a no se ha aplicado ninguna resoluci&oacute;n.</p>
+                @else
+                    <p class="text-muted" style="font-size: 13px;">{{ $aplicadas->count() }} resoluci&oacute;n(es) aplicada(s) a los predios, de todos los archivos cargados. La m&aacute;s reciente va primero.</p>
+                    <input type="search" id="igac-filtro-aplicadas" class="form-control m-b-10" placeholder="Buscar por n&uacute;mero o asunto..." style="max-width: 360px;">
+                    <div class="table-responsive">
+                        <table class="table table-hover igac-tabla" id="igac-tabla-aplicadas">
+                            <thead><tr><th>Resoluci&oacute;n</th><th>Fecha</th><th>Asunto</th><th class="text-right">Predios</th><th>Aplicada el</th><th>Por</th><th></th></tr></thead>
+                            <tbody>
+                            @foreach($aplicadas as $a)
+                                <tr data-texto="{{ mb_strtolower($a->resolucion . ' ' . $a->asunto) }}">
+                                    <td class="igac-num">{{ $a->resolucion }}</td>
+                                    <td class="igac-num">{{ $a->fecha ? \Carbon\Carbon::parse($a->fecha)->format('d/m/Y') : '—' }}</td>
+                                    <td style="font-size: 13px;">{{ $a->asunto ? \Illuminate\Support\Str::limit(preg_replace('/^POR MEDIO DE LA CUAL (SE )?/i', '', $a->asunto), 70) : '—' }}</td>
+                                    <td class="text-right igac-num">{{ $a->predios }}</td>
+                                    <td class="igac-num">{{ $a->aplicada_en ? \Carbon\Carbon::parse($a->aplicada_en)->format('d/m/Y H:i') : '—' }}</td>
+                                    <td style="font-size: 13px;">{{ trim(($a->nombres ?? '') . ' ' . ($a->apellidos ?? '')) ?: '—' }}</td>
+                                    <td class="text-right" style="white-space: nowrap;">
+                                        <button type="button" class="btn btn-sm btn-default btn-outline igac-ver" data-id="{{ $a->id }}">Ver</button>
+                                        @if($a->pdf)
+                                            <a class="btn btn-sm btn-info" href="/igac/resolucion/{{ $a->id }}/pdf?descargar=1"><i class="fa fa-download"></i>&nbsp; PDF</a>
+                                        @else
+                                            <span class="text-muted" style="font-size: 12px;">Sin PDF</span>
+                                        @endif
+                                    </td>
                                 </tr>
                             @endforeach
                             </tbody>
@@ -178,12 +214,23 @@
         if (barra) { barra.style.display = fraccion == null ? 'none' : ''; barra.firstElementChild.style.width = Math.round((fraccion || 0) * 100) + '%'; }
     }
 
-    function leerLatin1(archivo) {
+    // El IGAC manda el TXT en Latin-1, pero puede llegar en UTF-8 (si se abrió y se guardó de nuevo). Leer un UTF-8
+    // como Latin-1 convierte cada Ñ o tilde en dos letras y corre todas las columnas de la línea, así que se prueba
+    // primero UTF-8 estricto y, si no lo es, Latin-1 (Windows-1252).
+    function leerTexto(archivo) {
         return new Promise(function (ok, mal) {
             var fr = new FileReader();
-            fr.onload = function () { ok(fr.result); };
+            fr.onload = function () {
+                var bytes = new Uint8Array(fr.result), texto;
+                try {
+                    texto = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+                } catch (e) {
+                    texto = new TextDecoder('windows-1252').decode(bytes);
+                }
+                ok(texto.replace(/^\uFEFF/, ''));
+            };
             fr.onerror = function () { mal(new Error('No se pudo leer el archivo.')); };
-            fr.readAsText(archivo, 'ISO-8859-1');
+            fr.readAsArrayBuffer(archivo);
         });
     }
 
@@ -210,7 +257,7 @@
         if (!txt) { avance('Seleccione el archivo TXT.'); return; }
         botonCargar.disabled = true;
         var idCargue;
-        leerLatin1(txt).then(function (texto) {
+        leerTexto(txt).then(function (texto) {
             var lineas = texto.split(/\r?\n/);
             while (lineas.length && lineas[lineas.length - 1].trim() === '') lineas.pop();
             if (!lineas.length) throw new Error('El archivo está vacío.');
@@ -263,13 +310,17 @@
         }).catch(function (e) { alert(e.message); location.reload(); });
     });
 
-    var filtro = document.getElementById('igac-filtro');
-    if (filtro) filtro.addEventListener('input', function () {
-        var q = filtro.value.trim().toLowerCase();
-        document.querySelectorAll('.igac-tabla tbody tr').forEach(function (tr) {
-            tr.style.display = !q || tr.getAttribute('data-texto').indexOf(q) >= 0 ? '' : 'none';
+    function filtrar(idCampo, selector) {
+        var campo = document.getElementById(idCampo);
+        if (campo) campo.addEventListener('input', function () {
+            var q = campo.value.trim().toLowerCase();
+            document.querySelectorAll(selector).forEach(function (tr) {
+                tr.style.display = !q || tr.getAttribute('data-texto').indexOf(q) >= 0 ? '' : 'none';
+            });
         });
-    });
+    }
+    filtrar('igac-filtro', '.igac-tabla:not(#igac-tabla-aplicadas) tbody tr');
+    filtrar('igac-filtro-aplicadas', '#igac-tabla-aplicadas tbody tr');
 
     function listaPropietarios(lista) {
         if (!lista || !lista.length) return '<p class="text-muted">—</p>';
