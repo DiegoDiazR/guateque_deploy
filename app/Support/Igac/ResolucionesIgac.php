@@ -210,6 +210,9 @@ class ResolucionesIgac
         if (!$res) {
             return ['ok' => false, 'mensaje' => 'La resolución ' . $numero . ' no está en el archivo cargado.'];
         }
+        if (DB::table('igac_cargues')->where('id', $idCargue)->value('estado') === 'eliminado') {
+            return ['ok' => false, 'mensaje' => 'El archivo de la resolución ' . $numero . ' se eliminó.'];
+        }
         $carpeta = self::carpetaPdf($idCargue);
         if (!is_dir($carpeta)) {
             mkdir($carpeta, 0775, true);
@@ -217,10 +220,12 @@ class ResolucionesIgac
         file_put_contents($carpeta . '/' . $numero . '.pdf', $contenido);
         $datos = LectorTxt::fechaDelPdf($contenido);
         $cambios = ['pdf' => $numero . '.pdf', 'updated_at' => now()];
-        if ($datos['fecha'] && $res->estado !== 'aplicada') {
+        // Lo que alguien ya escribió a mano (asunto y fecha) no lo pisa el PDF.
+        $aMano = Schema::hasTable('igac_bitacora') && DB::table('igac_bitacora')->where('id_resolucion_igac', $res->id)->whereIn('accion', ['datos', 'asunto'])->exists();
+        if ($datos['fecha'] && $res->estado !== 'aplicada' && !$aMano) {
             $cambios['fecha'] = $datos['fecha'];
         }
-        if ($datos['asunto']) {
+        if ($datos['asunto'] && !$aMano) {
             $cambios['asunto'] = $datos['asunto'];
         }
         DB::table('igac_resoluciones')->where('id', $res->id)->update($cambios);
@@ -461,6 +466,25 @@ class ResolucionesIgac
             $predios[] = $p;
         }
 
+        // Predios nuevos: el último año pagado sale del predio de donde vienen (2026-12-17). Antes la casilla venía con
+        // el año pasado y, si nadie la cambiaba, el predio nuevo nacía debiendo un año que el predio de origen ya pagó.
+        foreach ($predios as $k => $p) {
+            if ($p['accion'] !== 'nuevo') {
+                continue;
+            }
+            $origen = self::origenDelNuevo($p, $predios);
+            $predios[$k]['origen'] = $origen;
+            // La deuda del año en curso no la decide "Último año pagado" sino la vigencia en predios_pagos: si el de origen
+            // la pagó, el nuevo nace con ese año pagado en $0 (vigenciaCubierta); si no, se propone a lo sumo el año anterior,
+            // porque el año en curso se le cobrará al nuevo en cuanto alguien lo consulte.
+            $motivo = null;
+            $cubierta = $origen ? self::vigenciaCubierta(array_column($origen, 'id_predio'), null, null, $motivo) : null;
+            $predios[$k]['vigencia_cubierta'] = $cubierta;
+            $predios[$k]['vigencia_motivo'] = $motivo;
+            $predios[$k]['ultimo_anio_sugerido'] = $cubierta ? $cubierta['anio']
+                : ($origen ? min(min(array_column($origen, 'al_dia')), (int) date('Y') - 1) : null);
+        }
+
         // Dos números del archivo que caen en el mismo predio de la base (uno por código nuevo y otro por el anterior).
         $vistos = [];
         foreach ($predios as $p) {
@@ -515,6 +539,60 @@ class ResolucionesIgac
         ];
     }
 
+    /**
+     * Último año pagado "al día" de un predio: el mayor entre el que tiene el predio y el último año con pago
+     * registrado en predios_pagos (por si uno de los dos quedó atrás).
+     */
+    public static function ultimoAnioAlDia($idPredio)
+    {
+        $p = DB::table('predios')->where('id', $idPredio)->first(['id', 'codigo_predio', 'ultimo_anio_pago', 'estado']);
+        if (!$p) {
+            return null;
+        }
+        $pagado = DB::table('predios_pagos')->where('id_predio', $idPredio)->where('pagado', '<>', 0)
+            ->where(function ($q) { $q->whereNull('anulada')->orWhere('anulada', 0); })->max('ultimo_anio');
+        return [
+            'id_predio' => (int) $p->id, 'codigo_predio' => trim($p->codigo_predio), 'estado' => (int) $p->estado,
+            'ultimo_anio_pago' => $p->ultimo_anio_pago !== null ? (int) $p->ultimo_anio_pago : null,
+            'pago_registrado' => $pagado !== null ? (int) $pagado : null,
+            'al_dia' => max((int) $p->ultimo_anio_pago, (int) $pagado),
+        ];
+    }
+
+    /**
+     * De qué predio(s) sale un predio nuevo: el del código anterior que trae el archivo y, si no lo trae o no está en
+     * la base, los que la misma resolución cancela o modifica (desenglobe, englobe). Con varios se sugiere el año
+     * más antiguo de ellos, para no dar por pagado un año que alguno debe; quien aplica lo puede cambiar.
+     */
+    private static function origenDelNuevo(array $nuevo, array $predios)
+    {
+        $ids = [];
+        $ant = $nuevo['predial_anterior'] ?? null;
+        if ($ant !== null && trim($ant, '0 ') !== '') {
+            $id = DB::table('predios')->where(function ($q) use ($ant) {
+                $q->where('codigo_predio', trim($ant))->orWhere('codigo_predio_anterior', trim($ant));
+            })->where('codigo_predio', '<>', $nuevo['numero_predial'])->orderByDesc('estado')->orderByDesc('id')->value('id');
+            if ($id) {
+                $ids[(int) $id] = 'código anterior del archivo';
+            }
+        }
+        if (!$ids) {
+            foreach ($predios as $o) {
+                if ($o['id_predio'] && in_array($o['accion'], ['cancela', 'cambio'], true)) {
+                    $ids[(int) $o['id_predio']] = $o['accion'] === 'cancela' ? 'se cancela en esta resolución' : 'cambia en esta resolución';
+                }
+            }
+        }
+        $origen = [];
+        foreach ($ids as $id => $como) {
+            $d = self::ultimoAnioAlDia($id);
+            if ($d) {
+                $origen[] = $d + ['como' => $como];
+            }
+        }
+        return $origen;
+    }
+
     private static function firmaPropietarios($lista)
     {
         return implode('|', array_map(function ($p) {
@@ -545,9 +623,16 @@ class ResolucionesIgac
             if (!$plan['puede_aplicar']) {
                 throw new RuntimeException(implode(' ', $plan['problemas']));
             }
-            $fecha = $datos['fecha'] ?? $res->fecha;
-            if (!$fecha || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $fecha)) {
+            $fecha = $datos['fecha'] ?? ($res->fecha ? substr((string) $res->fecha, 0, 10) : null);
+            if (!$fecha) {
                 throw new RuntimeException('Falta la fecha de la resolución (se toma del PDF o se escribe).');
+            }
+            $fecha = self::validarFecha($fecha);
+            // El asunto es obligatorio (2026-12-17): se toma del PDF y, si no se pudo leer, lo escribe quien aplica.
+            $asunto = array_key_exists('asunto', $datos) && $datos['asunto'] !== null
+                ? self::limpiarAsunto($datos['asunto']) : trim((string) $res->asunto);
+            if ($asunto === '') {
+                throw new RuntimeException('Falta el asunto de la resolución. Si el PDF no lo deja leer, escríbalo antes de aplicar.');
             }
 
             $idResolucion = DB::table('resoluciones')->insertGetId([
@@ -570,6 +655,25 @@ class ResolucionesIgac
                     if (!is_numeric($tarifa) || (float) $tarifa <= 0 || !preg_match('/^\d{4}$/', (string) $ultimo)) {
                         throw new RuntimeException('Para el predio nuevo ' . $p['numero_predial'] . ' falta la tarifa (por mil) o el último año pagado.');
                     }
+                    if ((int) $ultimo < 1900 || (int) $ultimo > (int) date('Y')) {
+                        throw new RuntimeException('El último año pagado del predio nuevo ' . $p['numero_predial'] . ' debe estar entre 1900 y ' . date('Y') . '.');
+                    }
+                    // El año en curso que ya pagó el predio de origen (2026-12-17). Se da por pagado salvo que quien aplica
+                    // lo desmarque; sin pago en el origen no se puede forzar.
+                    $cubierta = $p['vigencia_cubierta'] ?? null;
+                    if ($cubierta && array_key_exists('cubrir_anio', $extra) && !filter_var($extra['cubrir_anio'], FILTER_VALIDATE_BOOLEAN)) {
+                        $cubierta = null;
+                    }
+                    if ($cubierta && (int) $ultimo < $cubierta['anio']) {
+                        throw new RuntimeException(array_key_exists('cubrir_anio', $extra)
+                            ? 'El predio de origen ya pagó ' . $cubierta['anio'] . ': el último año pagado del predio nuevo ' . $p['numero_predial'] . ' es '
+                                . $cubierta['anio'] . '. Si el nuevo sí debe ese año, desmarque "Dar ' . $cubierta['anio'] . ' por pagado".'
+                            : 'El predio de origen del ' . $p['numero_predial'] . ' pagó ' . $cubierta['anio'] . ' mientras se revisaba la resolución. Ciérrela y vuelva a abrirla.');
+                    }
+                    // Sin el año en curso pagado, el predio nuevo lo debe: "último año pagado" no puede decir lo contrario.
+                    if (!$cubierta && (int) $ultimo >= (int) date('Y')) {
+                        throw new RuntimeException('El predio nuevo ' . $p['numero_predial'] . ' no queda con ' . date('Y') . ' pagado: su último año pagado puede ser hasta ' . (date('Y') - 1) . '.');
+                    }
                     $fila = $p['despues'] + ['codigo_predio_anterior' => ''];
                     $fila['id_zona'] = in_array((int) ($extra['id_zona'] ?? 0), [1, 2, 3, 4], true) ? (int) $extra['id_zona'] : $fila['id_zona'];
                     $fila += ['tarifa_actual' => (float) $tarifa, 'ultimo_anio_pago' => (int) $ultimo,
@@ -581,10 +685,15 @@ class ResolucionesIgac
                     $idPredio = DB::table('predios')->insertGetId($fila);
                     $hecho['id_predio'] = $idPredio;
                     $hecho['creado'] = true;
+                    $hecho['origen'] = $p['origen'] ?? [];
                     $hecho['campos_despues'] = $fila;
                     self::ponerPropietarios($idPredio, $p['propietarios_despues'], $fila['direccion'] ?? '');
                     $hecho['vinculos_despues'] = self::vinculos($idPredio);
                     $descripcion = 'Predio nuevo ' . $p['numero_predial'];
+                    if ($cubierta) {
+                        $hecho['vigencia_cubierta'] = self::cubrirVigencia($idPredio, $cubierta, $idUsuario, false);
+                        $descripcion .= '; ' . $cubierta['anio'] . ' pagado en el predio de origen ' . self::textoPagoOrigen($cubierta);
+                    }
                 } else {
                     $idPredio = $p['id_predio'];
                     if (!$idPredio) {
@@ -625,8 +734,11 @@ class ResolucionesIgac
                 ]);
                 $registro[] = $hecho;
             }
+            if ($asunto !== trim((string) $res->asunto)) {
+                self::bitacora('asunto', ['antes' => $res->asunto, 'despues' => $asunto, 'al_aplicar' => true], $idUsuario, $res->id_cargue, $res->id);
+            }
             DB::table('igac_resoluciones')->where('id', $idRes)->update([
-                'estado' => 'aplicada', 'fecha' => $fecha, 'id_resolucion' => $idResolucion,
+                'estado' => 'aplicada', 'fecha' => $fecha, 'asunto' => $asunto, 'id_resolucion' => $idResolucion,
                 'cambios' => json_encode($registro, JSON_UNESCAPED_UNICODE), 'id_usuario' => $idUsuario,
                 'aplicada_en' => now(), 'updated_at' => now(),
             ]);
@@ -694,7 +806,7 @@ class ResolucionesIgac
      * Tablas (fuera de las del propio IGAC y de sus propietarios) que ya usan el predio: facturas, pagos, acuerdos, notas...
      * Se buscan en la base todas las tablas con columna id_predio, así no se escapa una que agregue otro municipio.
      */
-    public static function usosDelPredio($idPredio, $idResolucion = null)
+    public static function usosDelPredio($idPredio, $idResolucion = null, $ignorarPago = null)
     {
         // Solo tablas reales (no vistas) del esquema de la conexión y del esquema donde está la tabla predios
         // (en el servidor el usuario puede tener un esquema propio y las tablas estar en dbo, o al revés).
@@ -709,7 +821,11 @@ class ResolucionesIgac
         $usos = [];
         foreach ($tablas as $t) {
             try {
-                if (DB::table($t)->where('id_predio', $idPredio)->exists()) {
+                $q = DB::table($t)->where('id_predio', $idPredio);
+                if ($ignorarPago && strcasecmp($t, 'predios_pagos') === 0) {
+                    $q->where('id', '<>', $ignorarPago);
+                }
+                if ($q->exists()) {
                     $usos[] = $t;
                 }
             } catch (\Illuminate\Database\QueryException $e) {
@@ -771,7 +887,9 @@ class ResolucionesIgac
                     throw new RuntimeException('Los propietarios del predio ' . $h['numero_predial'] . ' cambiaron después de aplicar la resolución. Revíselo a mano.');
                 }
                 if ($h['creado']) {
-                    $usos = self::usosDelPredio($h['id_predio'], $res->id_resolucion);
+                    // La vigencia que se dio por pagada al aplicar se borra con el predio, si nadie la tocó.
+                    $idPagoPropio = self::vigenciaPropiaIntacta($h);
+                    $usos = self::usosDelPredio($h['id_predio'], $res->id_resolucion, $idPagoPropio);
                     if ($usos) {
                         throw new RuntimeException('El predio nuevo ' . $h['numero_predial'] . ' ya tiene movimientos (' . implode(', ', $usos) . '): no se puede borrar.');
                     }
@@ -782,6 +900,9 @@ class ResolucionesIgac
             // 2) Escribir.
             foreach ($aDeshacer as $h) {
                 if ($h['creado']) {
+                    if (in_array($h['vigencia_cubierta']['accion'] ?? '', ['creada', 'reemplazada'], true)) {
+                        DB::table('predios_pagos')->where('id', $h['vigencia_cubierta']['id_pago'])->where('id_predio', $h['id_predio'])->delete();
+                    }
                     DB::table('predios_propietarios')->where('id_predio', $h['id_predio'])->delete();
                     DB::table('resoluciones_predios')->where('id_predio', $h['id_predio'])->where('id_resolucion', $res->id_resolucion)->delete();
                     DB::table('predios')->where('id', $h['id_predio'])->delete();
@@ -807,6 +928,585 @@ class ResolucionesIgac
                 'revertida_en' => now(), 'updated_at' => now(),
             ]);
             return true;
+        });
+    }
+
+    /* ======================================================================== correcciones y bitácora (2026-12-17) */
+
+    /** Deja constancia de quién hizo qué. Sin la tabla (script SQL sin correr) queda al menos en el log. */
+    public static function bitacora($accion, array $detalle, $idUsuario, $idCargue = null, $idRes = null)
+    {
+        if (Schema::hasTable('igac_bitacora')) {
+            DB::table('igac_bitacora')->insert([
+                'id_cargue' => $idCargue, 'id_resolucion_igac' => $idRes, 'accion' => $accion,
+                'detalle' => json_encode($detalle, JSON_UNESCAPED_UNICODE), 'id_usuario' => $idUsuario, 'created_at' => now(),
+            ]);
+        } else {
+            \Illuminate\Support\Facades\Log::warning('IGAC (sin tabla igac_bitacora): ' . $accion, $detalle + ['usuario' => $idUsuario, 'cargue' => $idCargue, 'resolucion_igac' => $idRes]);
+        }
+    }
+
+    /** Historial de una resolución (o de un cargue), el más reciente primero. */
+    public static function historial($idRes)
+    {
+        if (!Schema::hasTable('igac_bitacora')) {
+            return [];
+        }
+        return DB::table('igac_bitacora as b')->leftJoin('usuarios as u', 'u.id', '=', 'b.id_usuario')
+            ->where('b.id_resolucion_igac', $idRes)->orderByDesc('b.id')
+            ->select('b.accion', 'b.detalle', 'b.created_at', 'u.nombres', 'u.apellidos')->get()
+            ->map(function ($b) {
+                return ['accion' => $b->accion, 'detalle' => json_decode((string) $b->detalle, true), 'fecha' => (string) $b->created_at,
+                        'usuario' => trim(($b->nombres ?? '') . ' ' . ($b->apellidos ?? ''))];
+            })->all();
+    }
+
+    /** Asunto en una línea y del largo que cabe en la columna. */
+    /** Fecha de la resolución: AAAA-MM-DD que exista y no sea futura. */
+    public static function validarFecha($fecha)
+    {
+        $fecha = is_scalar($fecha) ? trim((string) $fecha) : '';
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $fecha, $m) || !checkdate((int) $m[2], (int) $m[3], (int) $m[1]) || $fecha > date('Y-m-d')) {
+            throw new RuntimeException('La fecha de la resolución no es válida (no puede ser futura).');
+        }
+        return $fecha;
+    }
+
+    public static function limpiarAsunto($texto)
+    {
+        if (!is_scalar($texto) && $texto !== null) {
+            throw new RuntimeException('El asunto no es válido.');
+        }
+        return mb_substr(trim(preg_replace('/\s+/u', ' ', (string) $texto)), 0, 200);
+    }
+
+    /**
+     * Elimina un archivo cargado por error o repetido. Solo si ninguna de sus resoluciones está aplicada: así ningún
+     * predio queda con cambios de un archivo que ya no está. No se borra nada: el cargue queda "eliminado" (ya no sale
+     * en la lista) y sus resoluciones "eliminada", con quién y cuándo.
+     */
+    public static function eliminarCargue($idCargue, $idUsuario)
+    {
+        return DB::transaction(function () use ($idCargue, $idUsuario) {
+            $cargue = DB::table('igac_cargues')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $idCargue)->first();
+            if (!$cargue || $cargue->estado === 'eliminado') {
+                throw new RuntimeException('El archivo no existe o ya se eliminó.');
+            }
+            // Bloquea sus resoluciones: nadie aplica una mientras se elimina el archivo.
+            $resoluciones = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id_cargue', $idCargue)->get();
+            $aplicadas = $resoluciones->where('estado', 'aplicada')->pluck('resolucion')->all();
+            if ($aplicadas) {
+                throw new RuntimeException('Este archivo tiene ' . count($aplicadas) . ' resolución(es) aplicada(s) (' . implode(', ', array_slice($aplicadas, 0, 5))
+                    . (count($aplicadas) > 5 ? '...' : '') . '). Deshágalas primero; después se puede eliminar el archivo.');
+            }
+            DB::table('igac_resoluciones')->where('id_cargue', $idCargue)->update(['estado' => 'eliminada', 'updated_at' => now()]);
+            DB::table('igac_cargues')->where('id', $idCargue)->update(['estado' => 'eliminado', 'updated_at' => now()]);
+            // Si este archivo había reemplazado otro (se cargó dos veces), la copia anterior vuelve a estar pendiente,
+            // con el PDF, la fecha y el asunto que tenía aquí. Si no, sus resoluciones quedarían sin poder aplicarse.
+            $devueltas = 0;
+            foreach ($resoluciones->where('estado', 'pendiente') as $r) {
+                $otra = DB::table('igac_resoluciones')->where('resolucion', $r->resolucion)->where('id_cargue', '<>', $idCargue)
+                    ->whereIn('estado', ['pendiente', 'aplicada'])->exists();
+                if ($otra) {
+                    continue;
+                }
+                $vieja = DB::table('igac_resoluciones as r')->join('igac_cargues as c', 'c.id', '=', 'r.id_cargue')
+                    ->where('r.resolucion', $r->resolucion)->where('r.estado', 'reemplazada')->where('c.estado', '<>', 'eliminado')
+                    ->orderByDesc('r.id')->select('r.*')->first();
+                if (!$vieja) {
+                    continue;
+                }
+                $cambios = ['estado' => 'pendiente', 'updated_at' => now()];
+                $pdf = $r->pdf ? self::carpetaPdf($idCargue) . '/' . basename($r->pdf) : null;
+                if ($pdf && is_file($pdf)) {
+                    $carpeta = self::carpetaPdf($vieja->id_cargue);
+                    if (!is_dir($carpeta)) {
+                        mkdir($carpeta, 0775, true);
+                    }
+                    if (copy($pdf, $carpeta . '/' . basename($r->pdf))) {
+                        $cambios['pdf'] = basename($r->pdf);
+                    }
+                }
+                if (trim((string) $r->asunto) !== '') {
+                    $cambios['asunto'] = $r->asunto;
+                }
+                if ($r->fecha) {
+                    $cambios['fecha'] = $r->fecha;
+                }
+                DB::table('igac_resoluciones')->where('id', $vieja->id)->update($cambios);
+                $devueltas++;
+            }
+            self::bitacora('eliminar_archivo', ['archivo' => $cargue->archivo, 'cargado_el' => (string) $cargue->created_at,
+                'resoluciones' => $resoluciones->count(), 'estados' => $resoluciones->groupBy('estado')->map->count()->all(),
+                'devueltas_al_archivo_anterior' => $devueltas], $idUsuario, $idCargue);
+            return ['archivo' => $cargue->archivo, 'resoluciones' => $resoluciones->count(), 'devueltas' => $devueltas];
+        });
+    }
+
+    /**
+     * Corrige el asunto y la fecha de una resolución. En una pendiente, antes de aplicarla; en una aplicada también
+     * (la fecha se cambia además en la tabla resoluciones, que es la que ve el resto del sistema).
+     */
+    public static function guardarDatos($idRes, $idUsuario, $asunto, $fecha)
+    {
+        return DB::transaction(function () use ($idRes, $idUsuario, $asunto, $fecha) {
+            $res = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $idRes)->first();
+            if (!$res || !in_array($res->estado, ['pendiente', 'aplicada'], true)) {
+                throw new RuntimeException('Solo se corrigen resoluciones pendientes o aplicadas.');
+            }
+            $asunto = self::limpiarAsunto($asunto);
+            if ($asunto === '') {
+                throw new RuntimeException('El asunto no puede quedar vacío.');
+            }
+            $fecha = self::validarFecha($fecha);
+            $antes = ['asunto' => $res->asunto, 'fecha' => $res->fecha ? substr((string) $res->fecha, 0, 10) : null];
+            $despues = ['asunto' => $asunto, 'fecha' => $fecha];
+            if ($antes == $despues) {
+                return ['cambio' => false];
+            }
+            DB::table('igac_resoluciones')->where('id', $idRes)->update($despues + ['updated_at' => now()]);
+            if ($res->estado === 'aplicada' && $res->id_resolucion && $antes['fecha'] !== $fecha) {
+                DB::table('resoluciones')->where('id', $res->id_resolucion)->update(['fecha_resolucion' => $fecha, 'updated_at' => now()]);
+            }
+            self::bitacora('datos', ['antes' => $antes, 'despues' => $despues, 'estado' => $res->estado], $idUsuario, $res->id_cargue, $res->id);
+            return ['cambio' => true];
+        });
+    }
+
+    /** Campos del registro 1 (propietarios y datos del predio) que se pueden corregir antes de aplicar. */
+    const CAMPOS_REGISTRO = [
+        'nombre' => ['Nombre', 100], 'documento' => ['Documento', 12], 'direccion' => ['Dirección', 100],
+        'destino' => ['Destino económico', 1], 'area_terreno' => ['Área de terreno (m²)', null], 'area_construida' => ['Área construida (m²)', null],
+    ];
+
+    /**
+     * Corrige datos que vinieron mal en el archivo, solo en una resolución PENDIENTE (todavía no tocó ningún predio).
+     * $cambios: [id_registro1 => [campo => valor]]. Queda en la bitácora con el valor anterior.
+     */
+    public static function corregirRegistro($idRes, $idUsuario, array $cambios)
+    {
+        return DB::transaction(function () use ($idRes, $idUsuario, $cambios) {
+            $res = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $idRes)->first();
+            if (!$res || $res->estado !== 'pendiente') {
+                throw new RuntimeException('Los datos del archivo solo se corrigen antes de aplicar la resolución. Si ya está aplicada, deshágala primero.');
+            }
+            $hechos = [];
+            foreach ($cambios as $idReg => $campos) {
+                $reg = DB::table('igac_registro1')->where('id', (int) $idReg)->where('id_cargue', $res->id_cargue)
+                    ->where('resolucion', $res->resolucion)->first();
+                if (!$reg || !is_array($campos)) {
+                    throw new RuntimeException('Uno de los registros no es de esta resolución.');
+                }
+                if ($reg->cancela_inscribe !== 'I') {
+                    throw new RuntimeException('Solo se corrigen los registros que se inscriben: los que se cancelan no pasan a los predios.');
+                }
+                $fila = [];
+                foreach ($campos as $c => $v) {
+                    if (!isset(self::CAMPOS_REGISTRO[$c])) {
+                        throw new RuntimeException('El campo ' . $c . ' no se puede corregir.');
+                    }
+                    list($nombre, $largo) = self::CAMPOS_REGISTRO[$c];
+                    if (!is_scalar($v) && $v !== null) {
+                        throw new RuntimeException($nombre . ' no es válido.');
+                    }
+                    $v = trim(preg_replace('/\s+/u', ' ', (string) $v));
+                    if ($largo === null) {
+                        $v = str_replace(',', '.', $v);
+                        if ($v === '' || !preg_match('/^\d+(\.\d+)?$/', $v) || (float) $v > 1000000000) {
+                            throw new RuntimeException($nombre . ' debe ser un número entre 0 y 1.000.000.000.');
+                        }
+                        $v = round((float) $v, 2);
+                    } elseif (mb_strlen($v) > $largo) {
+                        throw new RuntimeException($nombre . ' admite hasta ' . $largo . ' caracteres.');
+                    }
+                    if ($c === 'documento' && $v !== '' && !preg_match('/^[0-9A-Za-z]+$/', $v)) {
+                        throw new RuntimeException('El documento solo lleva números y letras, sin puntos ni espacios.');
+                    }
+                    if (in_array($c, ['nombre', 'direccion'], true) && $v === '') {
+                        throw new RuntimeException($nombre . ' no puede quedar vacío.');
+                    }
+                    if ($c === 'destino') {
+                        $v = mb_strtoupper($v);
+                        if (!preg_match('/^[A-Z]$/', $v)) {
+                            throw new RuntimeException('El destino económico es una letra (A, C, D...).');
+                        }
+                    }
+                    if (self::distinto($c === 'area_terreno' || $c === 'area_construida' ? 'area_metros' : $c, $reg->$c, $v)) {
+                        $fila[$c] = $v;
+                    }
+                }
+                if ($fila) {
+                    DB::table('igac_registro1')->where('id', $reg->id)->update($fila);
+                    $hechos[] = ['registro' => (int) $reg->id, 'numero_predial' => $reg->numero_predial, 'cancela_inscribe' => $reg->cancela_inscribe,
+                        'antes' => array_intersect_key((array) $reg, $fila), 'despues' => $fila];
+                }
+            }
+            if ($hechos) {
+                self::bitacora('archivo', ['cambios' => $hechos], $idUsuario, $res->id_cargue, $res->id);
+            }
+            return ['corregidos' => count($hechos)];
+        });
+    }
+
+    /** Lo que trae el archivo para cada predio de la resolución, tal como se subió (y como esté corregido). */
+    public static function archivoDe($res)
+    {
+        $out = [];
+        foreach ([1, 2, 3] as $t) {
+            $filas = DB::table('igac_registro' . $t)->where('id_cargue', $res->id_cargue)->where('resolucion', $res->resolucion)
+                ->orderBy('numero_predial')->orderBy('cancela_inscribe')->orderBy('orden')->orderBy('linea')->get();
+            foreach ($filas as $f) {
+                $f = (array) $f;
+                unset($f['id_cargue'], $f['resolucion'], $f['radicacion'], $f['tipo_tramite'], $f['clase_mutacion']);
+                if ($t === 2 && isset($f['construcciones'])) {
+                    $f['construcciones'] = json_decode((string) $f['construcciones'], true);
+                }
+                $out[$f['numero_predial']]['r' . $t][] = $f;
+            }
+        }
+        return $out;
+    }
+
+    /** Lo que hizo una resolución aplicada, predio por predio: lo que había antes y lo que dejó (con nombres de propietarios). */
+    public static function aplicadoDe($res)
+    {
+        if ($res->estado !== 'aplicada') {
+            return null;
+        }
+        $hechos = json_decode((string) $res->cambios, true) ?: [];
+        $ids = [];
+        foreach ($hechos as $h) {
+            foreach ((array) ($h['propietarios_antes'] ?? []) as $pp) {
+                $ids[] = (int) $pp['id_propietario'];
+            }
+        }
+        $nombres = $ids ? DB::table('propietarios')->whereIn('id', array_values(array_unique($ids)))->get(['id', 'nombre', 'identificacion'])->keyBy('id') : collect();
+        foreach ($hechos as &$h) {
+            if (is_array($h['propietarios_antes'] ?? null)) {
+                $h['propietarios_antes'] = array_map(function ($pp) use ($nombres) {
+                    $n = $nombres->get((int) $pp['id_propietario']);
+                    return ['nombre' => $n ? $n->nombre : '(ya no existe)', 'identificacion' => $n ? trim($n->identificacion) : '', 'jerarquia' => trim($pp['jerarquia'])];
+                }, $h['propietarios_antes']);
+            }
+        }
+        return $hechos;
+    }
+
+    /* ======================================================================== año pagado en el predio de origen (2026-12-17) */
+
+    /** Vigencias sin anular (anulada 0 o NULL). */
+    private static function noAnulada($q)
+    {
+        return $q->where(function ($w) { $w->whereNull('anulada')->orWhere('anulada', 0); });
+    }
+
+    /**
+     * Si TODOS los predios de origen pagaron con plata el año $anio (por defecto el en curso), devuelve ese año y de dónde
+     * sale; si alguno no, null y en $motivo el porqué. No cuenta una exención ni un acuerdo de pago: son del dueño o de su
+     * trato con la Alcaldía, no del terreno, y eso lo decide una persona. Con $hasta, solo pagos de esa fecha o antes
+     * (al reconstruir lo ya aplicado: un pago del origen después de partirlo es por lo que le quedó).
+     * La deuda la decide la vigencia en predios_pagos, no el campo "Último año pagado": un predio nuevo sin vigencia del
+     * año en curso queda debiéndolo en cuanto alguien lo consulta.
+     */
+    public static function vigenciaCubierta(array $idsOrigen, $anio = null, $hasta = null, &$motivo = null)
+    {
+        $anio = (int) ($anio ?: date('Y'));
+        $motivo = null;
+        $ids = array_values(array_unique(array_filter(array_map('intval', $idsOrigen))));
+        if (!$ids) {
+            $motivo = 'no se halló el predio de origen';
+            return null;
+        }
+        $pagos = [];
+        foreach ($ids as $id) {
+            $codigo = trim((string) DB::table('predios')->where('id', $id)->value('codigo_predio'));
+            $q = self::noAnulada(DB::table('predios_pagos')->where('id_predio', $id)->where('ultimo_anio', $anio)->where('pagado', '<>', 0));
+            if ($hasta) {
+                $q->where('fecha_pago', '<=', $hasta);
+            }
+            $f = $q->orderByDesc('valor_pago')->orderByDesc('id')->first(['id', 'factura_pago', 'fecha_pago', 'valor_pago', 'exencion', 'acuerdo']);
+            if (!$f) {
+                $motivo = 'el predio de origen ' . $codigo . ' no tiene ' . $anio . ' pagado' . ($hasta ? ' antes de aplicar la resolución' : '');
+                return null;
+            }
+            if ((int) $f->exencion !== 0 || (int) $f->acuerdo !== 0 || (float) $f->valor_pago <= 0) {
+                $motivo = 'el predio de origen ' . $codigo . ' tiene ' . $anio . ' saldado por ' . ((int) $f->exencion !== 0 ? 'exención' : ((int) $f->acuerdo !== 0 ? 'acuerdo de pago' : 'un pago en $0'))
+                    . ': el predio nuevo no lo hereda solo, decídalo a mano';
+                return null;
+            }
+            $pagos[] = ['id_predio' => $id, 'codigo_predio' => $codigo, 'id_pago' => (int) $f->id, 'factura' => trim((string) $f->factura_pago),
+                'fecha_pago' => substr((string) $f->fecha_pago, 0, 10), 'valor' => (float) $f->valor_pago];
+        }
+        return ['anio' => $anio, 'origen' => $pagos];
+    }
+
+    /** "código (factura N del AAAA-MM-DD)" de cada predio de origen, para descripciones y mensajes. */
+    public static function textoPagoOrigen(array $cubierta)
+    {
+        return implode(', ', array_map(function ($o) {
+            return $o['codigo_predio'] . ' (' . ($o['factura'] !== '' ? 'factura ' . $o['factura'] : 'sin factura') . ($o['fecha_pago'] !== '' ? ' del ' . $o['fecha_pago'] : '') . ')';
+        }, $cubierta['origen']));
+    }
+
+    /** Pesos sin decimales para los mensajes. */
+    private static function pesos($v)
+    {
+        return '$' . number_format((float) $v, 0, ',', '.');
+    }
+
+    /**
+     * Cómo está la vigencia $anio de un predio:
+     *  - sin_fila;
+     *  - pendiente_sin_pago: la que deja el cálculo al consultar el predio, intacta (sin factura impresa, pago, banco,
+     *    exención, acuerdo, prescripción, notas, abonos ni pagos registrados de ese año);
+     *  - pagada;
+     *  - otra (cualquier otra cosa: se revisa a mano).
+     * Con $bloquear, bajo UPDLOCK y HOLDLOCK (también cubre "no hay fila", para que nadie la cree mientras tanto).
+     */
+    public static function estadoVigencia($idPredio, $anio, $bloquear = false)
+    {
+        $q = DB::table('predios_pagos');
+        if ($bloquear) {
+            $q->lock('WITH(UPDLOCK, HOLDLOCK)');
+        }
+        $filas = self::noAnulada($q->where('id_predio', $idPredio)->where('ultimo_anio', $anio))->orderBy('id')->get();
+        if ($filas->isEmpty()) {
+            return ['tipo' => 'sin_fila', 'fila' => null, 'texto' => 'sin vigencia ' . $anio];
+        }
+        $f = $filas->first();
+        $factura = trim((string) $f->factura_pago);
+        if ($filas->count() > 1) {
+            return ['tipo' => 'otra', 'fila' => $f, 'texto' => $filas->count() . ' vigencias ' . $anio];
+        }
+        if ((int) $f->pagado !== 0) {
+            return ['tipo' => 'pagada', 'fila' => $f, 'texto' => $anio . ' ya pagado' . ((float) $f->valor_pago > 0 ? ' con ' . self::pesos($f->valor_pago) : ' en $0')
+                . ($factura !== '' ? ' factura ' . $factura : '')];
+        }
+        if ($factura !== '') {
+            return ['tipo' => 'otra', 'fila' => $f, 'texto' => $anio . ' pendiente con la factura ' . $factura . ' ya generada: si la pagan en el banco, el pago debe entrar a esa vigencia (revisar a mano)'];
+        }
+        $movimientos = [];
+        if ((float) $f->valor_pago != 0 || $f->fecha_pago !== null || $f->id_banco !== null) {
+            $movimientos[] = 'pago';
+        }
+        if ((int) $f->exencion !== 0 || (int) $f->acuerdo !== 0 || (int) $f->prescrito !== 0) {
+            $movimientos[] = 'exención, acuerdo o prescripción';
+        }
+        if (Schema::hasTable('notas') && DB::table('notas')->where('id_predio_pago', $f->id)->exists()) {
+            $movimientos[] = 'nota';
+        }
+        if (Schema::hasTable('predios_abonos') && DB::table('predios_abonos')->where('id_predio', $idPredio)->where('anio_abono', $anio)->exists()) {
+            $movimientos[] = 'abono';
+        }
+        if (Schema::hasTable('pagos') && DB::table('pagos')->where('id_predio', $idPredio)->where('anio_pago', $anio)->exists()) {
+            $movimientos[] = 'pago registrado';
+        }
+        if (Schema::hasTable('predios_acuerdos_pago_detalle') && Schema::hasColumn('predios_acuerdos_pago_detalle', 'id_predio_pago')
+            && DB::table('predios_acuerdos_pago_detalle')->where('id_predio_pago', $f->id)->exists()) {
+            $movimientos[] = 'acuerdo de pago';
+        }
+        if ($movimientos) {
+            return ['tipo' => 'otra', 'fila' => $f, 'texto' => $anio . ' pendiente con ' . implode(', ', $movimientos) . ' (revisar a mano)'];
+        }
+        return ['tipo' => 'pendiente_sin_pago', 'fila' => $f, 'texto' => $anio . ' pendiente ' . self::pesos($f->total_calculo) . ' sin factura'];
+    }
+
+    /**
+     * Deja la vigencia $cubierta['anio'] del predio nuevo pagada en $0, sin banco ni factura: la crea si no existe; si
+     * existe la pendiente que dejó el cálculo al consultar el predio (estadoVigencia: pendiente_sin_pago), la borra y crea
+     * la pagada en su lugar (queda como si nadie lo hubiera consultado; se guarda lo que tenía). Así no se modifica
+     * ninguna fila de predios_pagos. Sin banco no entra en los informes de recaudo que cruzan con los bancos.
+     * Cualquier otra situación no se toca: se lanza. Devuelve lo hecho, para guardarlo en la resolución (Deshacer lo usa).
+     */
+    public static function cubrirVigencia($idPredio, array $cubierta, $idUsuario, $bloquear = true)
+    {
+        $anio = (int) $cubierta['anio'];
+        // Al aplicar, el predio acaba de crearse en la misma transacción: nadie más puede tener vigencias suyas.
+        $estado = self::estadoVigencia($idPredio, $anio, $bloquear);
+        $hoy = now()->startOfDay();
+        $hecho = ['anio' => $anio, 'origen' => $cubierta['origen'], 'fecha' => $hoy->format('Y-m-d')];
+        if ($estado['tipo'] === 'pendiente_sin_pago') {
+            $f = $estado['fila'];
+            $borradas = DB::table('predios_pagos')->where('id', $f->id)->where('pagado', 0)->delete();
+            if ($borradas !== 1) {
+                throw new RuntimeException('La vigencia ' . $anio . ' pendiente del predio ' . $idPredio . ' cambió mientras se reparaba. Vuelva a correr la revisión.');
+            }
+            $hecho['reemplazo'] = ['id_pago' => (int) $f->id, 'total_calculo' => (float) $f->total_calculo, 'avaluo' => (float) $f->avaluo,
+                'tarifa' => (float) $f->tarifa, 'id_usuario' => $f->id_usuario, 'creada' => (string) $f->created_at];
+        } elseif ($estado['tipo'] !== 'sin_fila') {
+            $codigo = trim((string) DB::table('predios')->where('id', $idPredio)->value('codigo_predio'));
+            throw new RuntimeException('El predio ' . $codigo . ' tiene ' . $estado['texto'] . ': no se toca.');
+        }
+        $id = (int) DB::table('predios_pagos')->insertGetId([
+            'id_predio' => $idPredio, 'ultimo_anio' => $anio, 'valor_pago' => 0, 'fecha_pago' => $hoy,
+            'avaluo' => (float) DB::table('predios')->where('id', $idPredio)->value('avaluo'),
+            'pagado' => -1, 'anulada' => 0, 'exencion' => 0, 'prescrito' => 0, 'acuerdo' => 0,
+            'id_usuario' => $idUsuario, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        // Comprobación: la fila quedó como se pidió (un disparador o un id perdido no deben pasar callados).
+        $ok = $id > 0 ? DB::table('predios_pagos')->where('id', $id)->first() : null;
+        if (!$ok || (int) $ok->id_predio !== (int) $idPredio || (int) $ok->ultimo_anio !== $anio || (int) $ok->pagado !== -1 || (float) $ok->valor_pago != 0) {
+            throw new RuntimeException('No se pudo dejar la vigencia ' . $anio . ' del predio ' . $idPredio . ' pagada en $0. No se cambió nada.');
+        }
+        $hecho['id_pago'] = $id;
+        $hecho['accion'] = isset($hecho['reemplazo']) ? 'reemplazada' : 'creada';
+        return $hecho;
+    }
+
+    /**
+     * Id de la vigencia en $0 que dejó la resolución, si sigue tal cual (pagada en $0, sin banco, factura, anulación ni
+     * notas), para borrarla con el predio al deshacer. Null si no hay. Si alguien la tocó, se lanza: no se deshace.
+     */
+    private static function vigenciaPropiaIntacta(array $h)
+    {
+        $v = $h['vigencia_cubierta'] ?? null;
+        if (!$v || !in_array($v['accion'] ?? '', ['creada', 'reemplazada'], true)) {
+            return null;
+        }
+        $f = DB::table('predios_pagos')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $v['id_pago'])->first();
+        if (!$f) {
+            return null;
+        }
+        if ((int) $f->id_predio !== (int) $h['id_predio'] || (int) $f->pagado === 0 || (float) $f->valor_pago != 0 || (int) $f->anulada !== 0
+            || $f->id_banco !== null || trim((string) $f->factura_pago) !== ''
+            || (Schema::hasTable('notas') && DB::table('notas')->where('id_predio_pago', $f->id)->exists())) {
+            throw new RuntimeException('La vigencia ' . $v['anio'] . ' del predio nuevo ' . $h['numero_predial'] . ' cambió después de aplicar la resolución. Revísela a mano.');
+        }
+        return (int) $f->id;
+    }
+
+    /**
+     * De qué predios salió un predio creado por una resolución aplicada antes de guardar el origen: los que la misma
+     * resolución cancela o cambia; si no hay, el del código anterior del archivo, sin contar predios creados por otra
+     * resolución (serían hermanos, no la madre).
+     */
+    private static function origenDeAplicado($res, array $h, array $hechos)
+    {
+        $ids = [];
+        foreach ($hechos as $o) {
+            if (!empty($o['id_predio']) && empty($o['creado']) && in_array($o['accion'] ?? '', ['cancela', 'cambio'], true)) {
+                $ids[] = (int) $o['id_predio'];
+            }
+        }
+        if ($ids) {
+            return $ids;
+        }
+        $ant = DB::table('igac_registro1')->where('id_cargue', $res->id_cargue)->where('resolucion', $res->resolucion)
+            ->where('numero_predial', $h['numero_predial'])->where('cancela_inscribe', 'I')->value('predial_anterior');
+        if ($ant === null || trim($ant, '0 ') === '') {
+            return [];
+        }
+        $creados = self::creadosPorResoluciones();
+        $candidatos = DB::table('predios')->where(function ($q) use ($ant) {
+            $q->where('codigo_predio', trim($ant))->orWhere('codigo_predio_anterior', trim($ant));
+        })->orderByDesc('id')->pluck('id')->map(function ($x) { return (int) $x; })->all();
+        $candidatos = array_values(array_diff($candidatos, $creados));
+        return count($candidatos) === 1 ? $candidatos : [];
+    }
+
+    /** Ids de todos los predios que crearon resoluciones aplicadas. */
+    private static function creadosPorResoluciones()
+    {
+        $ids = [];
+        foreach (DB::table('igac_resoluciones')->where('estado', 'aplicada')->pluck('cambios') as $c) {
+            foreach (json_decode((string) $c, true) ?: [] as $h) {
+                if (!empty($h['creado']) && !empty($h['id_predio'])) {
+                    $ids[] = (int) $h['id_predio'];
+                }
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * Predios creados por resoluciones aplicadas ANTES de este arreglo (lo guardado no trae "origen": las de después ya
+     * decidieron al aplicar, con la casilla) cuyo predio de origen pagó $anio y que pueden haber quedado debiéndolo.
+     * SOLO LEE. Cada fila dice qué haría la reparación: crear o reemplazar la vigencia, nada y por qué, o ya reparado.
+     */
+    public static function reparacionPendiente($anio = null)
+    {
+        $anio = (int) ($anio ?: date('Y'));
+        $lista = [];
+        foreach (DB::table('igac_resoluciones')->where('estado', 'aplicada')->orderBy('aplicada_en')->orderBy('id')->get() as $res) {
+            $hechos = json_decode((string) $res->cambios, true) ?: [];
+            foreach ($hechos as $i => $h) {
+                if (empty($h['creado']) || empty($h['id_predio'])) {
+                    continue;
+                }
+                $predio = DB::table('predios')->where('id', $h['id_predio'])->first(['id', 'codigo_predio', 'ultimo_anio_pago', 'estado']);
+                if (!$predio) {
+                    continue;
+                }
+                $fila = ['id_res' => (int) $res->id, 'resolucion' => $res->resolucion, 'indice' => $i, 'id_predio' => (int) $predio->id,
+                    'codigo' => trim($predio->codigo_predio), 'cubierta' => null];
+                if (!empty($h['vigencia_cubierta'])) {
+                    $lista[] = $fila + ['accion' => 'hecho', 'texto' => ($h['vigencia_cubierta']['anio'] ?? '') . ' ya dado por pagado (id_pago ' . ($h['vigencia_cubierta']['id_pago'] ?? '') . ')'];
+                    continue;
+                }
+                if (array_key_exists('origen', $h)) {
+                    continue;   // aplicada con el código nuevo: quien aplicó ya decidió
+                }
+                if ((int) $predio->estado !== 1) {
+                    $lista[] = $fila + ['accion' => 'nada', 'texto' => 'el predio ya no está activo (revisar a mano)'];
+                    continue;
+                }
+                $motivo = null;
+                $cubierta = self::vigenciaCubierta(self::origenDeAplicado($res, $h, $hechos), $anio, $res->aplicada_en, $motivo);
+                $fila['cubierta'] = $cubierta;
+                if (!$cubierta) {
+                    $lista[] = $fila + ['accion' => 'nada', 'texto' => $motivo];
+                    continue;
+                }
+                $estado = self::estadoVigencia($predio->id, $anio);
+                if (!in_array($estado['tipo'], ['sin_fila', 'pendiente_sin_pago'], true)) {
+                    $texto = $estado['texto'] . ($estado['tipo'] === 'pagada' && (float) $estado['fila']->valor_pago > 0 ? ' (posible doble pago: lo decide la Alcaldía)' : '');
+                    $lista[] = $fila + ['accion' => 'nada', 'texto' => $texto];
+                } elseif ((int) $predio->ultimo_anio_pago < $anio) {
+                    $lista[] = $fila + ['accion' => 'nada', 'texto' => 'su último año pagado es ' . $predio->ultimo_anio_pago . ' (revisar a mano)'];
+                } else {
+                    $lista[] = $fila + ['accion' => $estado['tipo'] === 'sin_fila' ? 'crear' : 'reemplazar', 'texto' => $estado['texto']];
+                }
+            }
+        }
+        return $lista;
+    }
+
+    /**
+     * Aplica la reparación (todo o nada): deja pagada en $0 la vigencia $anio de los predios que reparacionPendiente marca
+     * para crear o reemplazar, lo anota en la resolución (para que Deshacer lo tenga en cuenta) y en la bitácora.
+     * $solo: ids de predio a los que se limita (lo revisado); $esperado: cuántos deben ser, o no escribe nada.
+     */
+    public static function repararVigencias($anio = null, $idUsuario = null, array $solo = null, $esperado = null)
+    {
+        $anio = (int) ($anio ?: date('Y'));
+        return DB::transaction(function () use ($anio, $idUsuario, $solo, $esperado) {
+            $porHacer = array_values(array_filter(self::reparacionPendiente($anio), function ($c) use ($solo) {
+                return in_array($c['accion'], ['crear', 'reemplazar'], true) && ($solo === null || in_array($c['id_predio'], $solo, true));
+            }));
+            if ($esperado !== null && count($porHacer) !== (int) $esperado) {
+                throw new RuntimeException('Se esperaban ' . $esperado . ' predios por reparar y hay ' . count($porHacer) . '. Vuelva a correr la revisión.');
+            }
+            $hechas = [];
+            foreach ($porHacer as $c) {
+                $res = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $c['id_res'])->first();
+                $hechos = json_decode((string) $res->cambios, true) ?: [];
+                $h = $hechos[$c['indice']] ?? null;
+                if ($res->estado !== 'aplicada' || !$h || (int) $h['id_predio'] !== $c['id_predio'] || !empty($h['vigencia_cubierta'])) {
+                    throw new RuntimeException('La resolución ' . $c['resolucion'] . ' cambió mientras se reparaba. Vuelva a correr la revisión.');
+                }
+                $hecho = self::cubrirVigencia($c['id_predio'], $c['cubierta'], $idUsuario) + ['reparada' => now()->format('Y-m-d H:i:s')];
+                $hechos[$c['indice']]['vigencia_cubierta'] = $hecho;
+                $json = json_encode($hechos, JSON_UNESCAPED_UNICODE);
+                if ($json === false) {
+                    throw new RuntimeException('No se pudo guardar lo hecho en la resolución ' . $c['resolucion'] . '.');
+                }
+                DB::table('igac_resoluciones')->where('id', $res->id)->update(['cambios' => $json, 'updated_at' => now()]);
+                self::bitacora('vigencia', ['predio' => $c['codigo'], 'id_predio' => $c['id_predio'], 'anio' => $anio, 'accion' => $hecho['accion'],
+                    'id_pago' => $hecho['id_pago'], 'reemplazo' => $hecho['reemplazo'] ?? null, 'origen' => self::textoPagoOrigen($c['cubierta'])],
+                    $idUsuario, $res->id_cargue, $res->id);
+                $hechas[] = $c + ['hecho' => $hecho];
+            }
+            return $hechas;
         });
     }
 }

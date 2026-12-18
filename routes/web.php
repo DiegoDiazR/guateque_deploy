@@ -303,6 +303,9 @@ Route::middleware(['checkdb', 'opcion:registro_resolucion_igac'])->group(functio
         Route::post('igac/cargue/{id}/aplicar_todas', [IgacArchivoController::class, 'aplicarTodas'])->where('id', '[0-9]+');
         Route::post('igac/resolucion/{id}/aplicar', [IgacArchivoController::class, 'aplicar'])->where('id', '[0-9]+');
         Route::post('igac/resolucion/{id}/deshacer', [IgacArchivoController::class, 'deshacer'])->where('id', '[0-9]+');
+        Route::post('igac/resolucion/{id}/datos', [IgacArchivoController::class, 'datos'])->where('id', '[0-9]+');
+        Route::post('igac/resolucion/{id}/corregir', [IgacArchivoController::class, 'corregir'])->where('id', '[0-9]+');
+        Route::post('igac/cargue/{id}/eliminar', [IgacArchivoController::class, 'eliminarCargue'])->where('id', '[0-9]+');
     });
 });
 

@@ -35,14 +35,14 @@ $revisar = function () use ($soloIgac) {
         ', opciones en ', $f->opciones ?: '(no hay)', ', tipos_usuarios en ', $f->tipos_usuarios ?: '(no hay)', "\n";
     $faltan = 0;
     if ($soloIgac) {
-        foreach (['igac_cargues', 'igac_registro1', 'igac_registro2', 'igac_registro3', 'igac_resoluciones'] as $t) {
+        foreach (['igac_cargues', 'igac_registro1', 'igac_registro2', 'igac_registro3', 'igac_resoluciones', 'igac_bitacora'] as $t) {
             $e = DB::selectOne("SELECT OBJECT_SCHEMA_NAME(OBJECT_ID(?)) AS e", [$t])->e;
             echo '  ', $t, ': ', $e ? 'existe (' . $e . ')' : 'FALTA', "\n";
             $faltan += $e ? 0 : 1;
         }
         return $faltan;
     }
-    foreach (['permisos_tipos_usuarios', 'igac_cargues', 'igac_registro1', 'igac_registro2', 'igac_registro3', 'igac_resoluciones'] as $t) {
+    foreach (['permisos_tipos_usuarios', 'igac_cargues', 'igac_registro1', 'igac_registro2', 'igac_registro3', 'igac_resoluciones', 'igac_bitacora'] as $t) {
         $e = DB::selectOne("SELECT OBJECT_SCHEMA_NAME(OBJECT_ID(?)) AS e", [$t])->e;
         echo '  ', $t, ': ', $e ? 'existe (' . $e . ')' : 'FALTA', "\n";
         $faltan += $e ? 0 : 1;

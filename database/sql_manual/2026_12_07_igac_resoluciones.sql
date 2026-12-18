@@ -122,3 +122,18 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_igac_resoluciones_nume
 -- Una resolución aparece una sola vez por cargue (si se cierra el cargue dos veces a la vez, la base frena el duplicado).
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_igac_resoluciones_cargue')
     CREATE UNIQUE INDEX UX_igac_resoluciones_cargue ON igac_resoluciones (id_cargue, resolucion);
+
+-- Bitácora del archivo del IGAC (2026-12-17): quién eliminó un cargue o corrigió el asunto, la fecha o un dato del
+-- archivo de una resolución, con lo que había antes y lo que quedó.
+IF OBJECT_ID('igac_bitacora', 'U') IS NULL
+CREATE TABLE igac_bitacora (
+    id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    id_cargue BIGINT NULL,
+    id_resolucion_igac BIGINT NULL,
+    accion NVARCHAR(30) NOT NULL,
+    detalle NVARCHAR(MAX) NULL,
+    id_usuario BIGINT NULL,
+    created_at DATETIME NULL
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_igac_bitacora_resolucion')
+    CREATE INDEX IX_igac_bitacora_resolucion ON igac_bitacora (id_resolucion_igac);
