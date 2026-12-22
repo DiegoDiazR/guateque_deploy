@@ -293,6 +293,7 @@ Route::post('delete_resolucion_igac', [ResolucionesIgacController::class, 'destr
 // Archivo plano del IGAC: cargue, revisión y aplicación (2026-12-07)
 Route::middleware(['checkdb', 'opcion:registro_resolucion_igac'])->group(function () {
     Route::get('resoluciones_igac/archivo', [IgacArchivoController::class, 'index'])->name('igac.archivo');
+    Route::get('igac/buscar', [IgacArchivoController::class, 'buscar']);
     Route::get('igac/resolucion/{id}', [IgacArchivoController::class, 'detalle'])->where('id', '[0-9]+');
     Route::get('igac/resolucion/{id}/pdf', [IgacArchivoController::class, 'verPdf'])->where('id', '[0-9]+');
     Route::middleware('permiso:igac.aplicar')->group(function () {

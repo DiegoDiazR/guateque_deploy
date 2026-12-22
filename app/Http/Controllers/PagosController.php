@@ -151,12 +151,14 @@ class PagosController extends Controller
                                 ->selectRaw("MAX(predios_pagos.ultimo_anio) as ultimo_anio")
                                 ->where('predios_pagos.factura_pago', $request->numero_recibo)
                                 ->where('predios_pagos.pagado', 0)
+                                ->where('predios_pagos.anulada', 0)
                                 ->first();
 
             $predios_pago = DB::table('predios_pagos')
                                 ->selectRaw("predios_pagos.primer_fecha, predios_pagos.segunda_fecha, predios_pagos.tercera_fecha")
                                 ->where('predios_pagos.factura_pago', $request->numero_recibo)
                                 ->where('predios_pagos.pagado', 0)
+                                ->where('predios_pagos.anulada', 0)
                                 ->where('predios_pagos.ultimo_anio', $max_pago->ultimo_anio)
                                 ->first();
 
@@ -179,6 +181,7 @@ class PagosController extends Controller
                 // if($query) {
                     $updated = PredioPago::where('factura_pago', $request->numero_recibo)
                                             ->where('pagado', 0)
+                                            ->where('anulada', 0)
                                             ->update([
                                                 'fecha_pago' => $request->fecha_pago,
                                                 'valor_pago' => DB::raw("CASE WHEN CONVERT(datetime, '" . $request->fecha_pago . " 00:00:00.000') <= CONVERT(datetime, '" . $predios_pago->primer_fecha . "') THEN total_calculo WHEN CONVERT(datetime, '" . $request->fecha_pago . " 00:00:00.000') <= CONVERT(datetime, '" . $predios_pago->segunda_fecha . "') THEN total_dos WHEN CONVERT(datetime, '" . $request->fecha_pago . " 00:00:00.000') <= CONVERT(datetime, '" . $predios_pago->tercera_fecha . "') THEN total_tres ELSE total_calculo END"),

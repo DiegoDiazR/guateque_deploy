@@ -44,6 +44,12 @@
     .igac-datos-res { display: grid; grid-template-columns: 1fr 180px; gap: 10px; margin-bottom: 10px; }
     @media (max-width: 767px) { .igac-datos-res { grid-template-columns: 1fr; } }
     .igac-pdf { width: 100%; height: 640px; border: 1px solid #e4e7ea; border-radius: 4px; }
+    .igac-vig { width: 100%; font-size: 13px; margin: 6px 0 4px; }
+    .igac-vig th { font-weight: 600; color: #6b7880; font-size: 12px; padding: 3px 6px; text-align: left; }
+    .igac-vig td { padding: 4px 6px; border-top: 1px solid #f0f2f4; vertical-align: middle; }
+    .igac-vig label { margin: 0; font-weight: 600; cursor: pointer; }
+    .igac-vig input[type=text] { max-width: 150px; height: 28px; padding: 2px 8px; font-size: 13px; }
+    .igac-coactivo { color: #a94442; font-weight: 600; }
     .igac-historial { font-size: 12px; color: #45525a; margin: 0; padding-left: 18px; }
 </style>
 <div class="container-fluid">
@@ -88,6 +94,18 @@
             @endif
 
             <div class="white-box">
+                <h3 class="box-title m-b-10">Buscar un predio en las resoluciones</h3>
+                <form id="igac-buscar" style="display:flex; gap: 8px; flex-wrap: wrap; align-items: flex-end;">
+                    <div style="flex: 1 1 320px; max-width: 460px;">
+                        <label class="control-label" for="igac-buscar-texto">C&oacute;digo del predio, c&oacute;digo anterior o matr&iacute;cula</label>
+                        <input type="search" id="igac-buscar-texto" class="form-control" maxlength="40" autocomplete="off">
+                    </div>
+                    <button type="submit" class="btn btn-info"><i class="fa fa-search"></i>&nbsp; Buscar</button>
+                </form>
+                <div id="igac-buscar-resultado" class="m-t-10" role="status" aria-live="polite"></div>
+            </div>
+
+            <div class="white-box">
                 <div style="display:flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap;">
                     <div class="form-group" style="margin:0; min-width: 280px;">
                         <label class="control-label" for="igac-cargue">Archivo cargado</label>
@@ -102,11 +120,7 @@
                     @if($cargue && $puedeAplicar)
                     <div style="display:flex; gap: 8px; flex-wrap: wrap;">
                         <label class="btn btn-default btn-outline" style="margin:0;" for="igac-mas-pdfs"><i class="fa fa-file-pdf-o"></i>&nbsp; Agregar PDF</label>
-                        @if(($resumen['aplicada'] ?? 0) > 0)
-                        <button type="button" class="btn btn-danger btn-outline" disabled title="Tiene resoluciones aplicadas: deshágalas primero para poder eliminar el archivo."><i class="fa fa-trash"></i>&nbsp; Eliminar archivo</button>
-                        @else
-                        <button type="button" id="igac-eliminar" class="btn btn-danger btn-outline" data-archivo="{{ $cargue->archivo }} · {{ \Carbon\Carbon::parse($cargue->created_at)->format('d/m/Y H:i') }}"><i class="fa fa-trash"></i>&nbsp; Eliminar archivo</button>
-                        @endif
+                        <button type="button" id="igac-eliminar" class="btn btn-danger btn-outline" data-aplicadas="{{ $resumen['aplicada'] ?? 0 }}" data-archivo="{{ $cargue->archivo }} · {{ \Carbon\Carbon::parse($cargue->created_at)->format('d/m/Y H:i') }}"><i class="fa fa-trash"></i>&nbsp; Eliminar archivo</button>
                         <input type="file" id="igac-mas-pdfs" accept=".pdf,application/pdf" multiple style="display:none;">
                         @if(($resumen['pendiente'] ?? 0) > 0)
                         <button type="button" id="igac-todas" class="btn btn-success"><i class="fa fa-check-square-o"></i>&nbsp; Aplicar las que no necesitan revisi&oacute;n</button>
@@ -214,6 +228,7 @@
     function esc(t) { var d = document.createElement('div'); d.textContent = t == null ? '' : String(t); return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
     function pesos(v) { return v == null || v === '' ? '—' : '$' + Math.round(Number(v)).toLocaleString('es-CO'); }
     function num(v) { return v == null || v === '' ? '—' : Number(v).toLocaleString('es-CO'); }
+    var anioCurso = new Date().getFullYear();   // el que se cobra hoy; lo confirma el servidor al abrir la resolución
     function hoyLocal() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
     function fechaCorta(f) { if (!f) return '—'; var p = String(f).substr(0, 10).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
 
@@ -323,7 +338,7 @@
 
     var botonTodas = document.getElementById('igac-todas');
     if (botonTodas) botonTodas.addEventListener('click', function () {
-        if (!confirm('Se aplicarán, en orden de expedición, las resoluciones pendientes que tienen fecha y asunto, no crean predios, no tienen avisos y no esperan a otra. Las demás quedan para revisar una a una. ¿Seguir?')) return;
+        if (!confirm('Se aplicarán, en orden de expedición, las resoluciones pendientes que tienen fecha y asunto, no crean predios, no tienen avisos y no esperan a otra. Los predios que cambian quedan con el avalúo de este año que trae la resolución. Las demás quedan para revisar una a una. ¿Seguir?')) return;
         botonTodas.disabled = true;
         botonTodas.innerHTML = '<i class="fa fa-spinner fa-spin"></i>&nbsp; Aplicando...';
         pedir('POST', '/igac/cargue/' + CARGUE + '/aplicar_todas', {}).then(function (j) {
@@ -414,17 +429,38 @@
         return tramos.map(function (t) { return t[0] === t[1] ? t[0] : t[0] + (t[1] === t[0] + 1 ? ' y ' : ' a ') + t[1]; }).join(', ');
     }
 
+    // En qué va una vigencia sin pagar.
+    function procesoVigencia(v) {
+        var x = [];
+        if (v.coactivo) x.push('<span class="igac-coactivo">Cobro coactivo</span>');
+        if (v.determinacion) x.push('En determinación');
+        if (v.acuerdo) x.push('Acuerdo de pago');
+        if (v.nota) x.push(esc(v.nota));
+        return x.join(', ');
+    }
+
     function textoDeuda(d, pendiente) {
         if (!d) return '<p class="text-muted">—</p>';
-        var n = (d.anios || []).length, ac = d.en_acuerdo || [], sin = d.sin_liquidar || [];
+        var n = (d.anios || []).length, ac = d.en_acuerdo || [], co = d.en_coactivo || [], sin = d.sin_liquidar || [], filas = d.filas || [];
         var h = '<p>' + (n ? '<b>' + (pendiente ? 'Debe ' : 'Debía ') + n + (n === 1 ? ' vigencia: ' : ' vigencias: ') + esc(listaAnios(d.anios)) + '.</b>'
                            : (sin.length ? 'No tiene vigencias pendientes registradas.' : 'No tiene vigencias pendientes.')) + '</p>';
+        if (n && d.en_coactivo) h += '<p>' + (co.length ? '<span class="igac-coactivo">En cobro coactivo: ' + esc(listaAnios(co)) + '.</span>' : 'Ninguna está en cobro coactivo.') + '</p>';
         if (ac.length) h += '<p>En acuerdo de pago: ' + esc(listaAnios(ac)) + '.</p>';
         if (sin.length) h += '<p>Sin liquidar todavía: ' + esc(listaAnios(sin)) + '.</p>';
-        if ((n || sin.length) && pendiente) {
-            h += '<p class="text-muted">El sistema no traslada estas vigencias: quedan en el predio cancelado. Revise el último año pagado de los predios nuevos, porque los años posteriores se les pueden cobrar a ellos.</p>';
+        if (filas.length) {
+            h += '<div class="table-responsive"><table class="igac-vig"><thead><tr><th>Año</th><th>Avalúo</th><th>Valor</th><th>Factura</th><th>En qué va</th></tr></thead><tbody>' + filas.map(function (v) {
+                return '<tr><td>' + esc(v.anio) + '</td><td class="igac-num">' + pesos(v.avaluo) + '</td><td class="igac-num">' + pesos(v.valor) + '</td><td>' + esc(v.factura || '—') + '</td><td>' + (procesoVigencia(v) || '—') + '</td></tr>';
+            }).join('') + '</tbody></table></div><p class="text-muted">El valor es el de la última liquidación; los intereses pueden haber cambiado.</p>';
         }
         return h;
+    }
+
+    // Qué vigencias pasaron a los predios nuevos y cuáles se quedaron (aplicadas desde 2026-12-22).
+    function textoTraslado(hecho) {
+        var tr = hecho && hecho.traslado;
+        if (!tr || !(tr.pasan.length + tr.quedan.length)) return '';
+        return (tr.pasan.length ? '<p><b>Pasaron a los predios nuevos: ' + esc(listaAnios(tr.pasan)) + '.</b>' + ((hecho.anuladas || []).length ? ' Quedaron anuladas en este predio.' : '') + '</p>' : '') +
+               (tr.quedan.length ? '<p>Se quedaron en este predio: ' + esc(listaAnios(tr.quedan)) + '.</p>' : '');
     }
 
     // El predio que se cancela, con todos sus datos (2026-12-21). De una resolución aplicada, como estaba ese día.
@@ -435,7 +471,33 @@
         var titulo = !hecho ? 'Datos del predio hoy' : (hecho.ficha ? 'Datos del predio cuando se aplicó la resolución' : 'Datos del predio hoy (la resolución se aplicó antes de que el sistema guardara cómo estaba)');
         return '<div class="igac-cols igac-ficha"><div><h6>' + titulo + '</h6><table class="igac-cambios"><tbody>' +
             plan.campos_ficha.map(function (c) { return '<tr><td>' + esc(plan.nombres[c] || c) + '</td><td>' + valorCampo(c, f.campos[c]) + '</td></tr>'; }).join('') +
-            '</tbody></table></div><div><h6>Propietarios</h6>' + listaPropietarios(f.propietarios) + '<h6 class="m-t-10">' + (hecho && hecho.ficha ? 'Lo que debía ese día' : 'Lo que debe hoy') + '</h6>' + textoDeuda(f.deuda, !hecho) + '</div></div>';
+            '</tbody></table></div><div><h6>Propietarios</h6>' + listaPropietarios(f.propietarios) + '<h6 class="m-t-10">' + (hecho && hecho.ficha ? 'Lo que debía ese día' : 'Lo que debe hoy') + '</h6>' + textoDeuda(f.deuda, !hecho) + textoTraslado(hecho) + '</div></div>';
+    }
+
+    // Vigencias que se le pueden crear al predio nuevo: las que debe el que se cancela, para escogerlas una por una (2026-12-22).
+    function casillasVigencias(p, vigs, idc) {
+        return '<p class="m-t-10" style="margin-bottom:0;"><b>Vigencias que se le crean a este predio</b><br><span class="text-muted" style="font-size:13px;">Lo que marque vale para todos los predios nuevos que salen del mismo predio, y se anula en el que se cancela.</span></p>' +
+            '<div class="table-responsive"><table class="igac-vig"><thead><tr><th>Año</th><th>Avalúo de ese año</th><th>En el predio que se cancela</th></tr></thead><tbody>' +
+            vigs.map(function (v) {
+                var id = idc + '-v' + v.anio;
+                var como = v.sin_liquidar ? 'Sin liquidar todavía' + (v.fija ? ': la debe el predio nuevo' : '') : (procesoVigencia(v) || 'Pendiente');
+                if (v.acuerdo && !v.fija) como += ': se queda en ese predio';
+                if (v.no_deben) como += (v.no_deben === 1 ? '. Otro predio de origen no la debe' : '. Otros ' + v.no_deben + ' predios de origen no la deben');
+                return '<tr><td><label for="' + id + '"><input type="checkbox" class="igac-vig-anio" id="' + id + '" value="' + v.anio + '"' + (v.marcada ? ' checked' : '') + (v.fija || v.acuerdo ? ' disabled' : '') + '> ' + v.anio + '</label></td>' +
+                    '<td class="igac-num">' + (v.avaluo == null ? '<input type="text" inputmode="numeric" class="form-control igac-vig-avaluo" data-anio="' + v.anio + '" placeholder="Escríbalo" aria-label="Avalúo de ' + v.anio + '">' : pesos(v.avaluo)) + '</td>' +
+                    '<td>' + como + '</td></tr>';
+            }).join('') + '</tbody></table></div><p class="igac-vig-resumen text-muted" style="font-size:13px; margin:0;"></p>';
+    }
+
+    // Debajo de las casillas: con qué queda el predio nuevo según lo marcado.
+    function resumirVigencias(div) {
+        var out = div.querySelector('.igac-vig-resumen');
+        if (!out) return;
+        var hoy = anioCurso, cub = div.querySelector('input[name=cubrir_anio]'), si = [], no = [];
+        div.querySelectorAll('.igac-vig-anio').forEach(function (c) { (c.checked ? si : no).push(Number(c.value)); });
+        if (cub && !cub.checked && si.indexOf(hoy) < 0) si.push(hoy);
+        out.textContent = (si.length ? 'El predio nuevo deberá ' + listaAnios(si) + '; último año pagado: ' + (Math.min.apply(null, si) - 1) + '.' : 'El predio nuevo queda al día, sin deuda.') +
+            (no.length ? ' Se queda en el predio cancelado: ' + listaAnios(no) + '.' : '');
     }
 
     function pintarPredio(p, plan, hecho) {
@@ -475,6 +537,11 @@
                     h += '<div class="igac-origen"><b>' + esc(vc.anio) + ' pagado en el predio de origen:</b> ' + textoPagoOrigen(vc) +
                          '. El predio nuevo quedó con ' + esc(vc.anio) + ' pagado en $0, sin factura' + (vc.reparada ? ' (corregido el ' + fechaCorta(vc.reparada) + ')' : '') + '.</div>';
                 }
+                if (hecho.creado && hecho.vigencias && (hecho.vigencias.creadas.length || hecho.vigencias.en_cero.length)) {
+                    h += '<div class="igac-origen">' + (hecho.vigencias.creadas.length ? '<b>Vigencias que se le crearon</b><table class="igac-vig"><thead><tr><th>Año</th><th>Avalúo</th><th>Valor ese día</th></tr></thead><tbody>' +
+                        hecho.vigencias.creadas.map(function (v) { return '<tr><td>' + esc(v.anio) + '</td><td class="igac-num">' + pesos(v.avaluo) + '</td><td class="igac-num">' + pesos(v.valor) + '</td></tr>'; }).join('') + '</tbody></table>' : '') +
+                        hecho.vigencias.en_cero.map(function (v) { return '<div>' + esc(v.anio) + ' quedó en $0: ' + esc(v.motivo) + '.</div>'; }).join('') + '</div>';
+                }
             }
         } else {
             if (p.accion === 'informativo') {
@@ -502,8 +569,12 @@
         if (p.nota_avaluo && !hecho) h += '<p class="text-muted" style="font-size:13px;"><i class="fa fa-info-circle"></i> ' + esc(p.nota_avaluo) + '</p>';
         if (!hecho) (p.avisos || []).forEach(function (a) { h += '<div class="igac-aviso"><i class="fa fa-exclamation-triangle"></i> ' + esc(a) + '</div>'; });
         if (p.accion === 'nuevo' && !hecho && plan.resolucion.estado === 'pendiente') {
-            if (p.origen && p.origen.length) {
-                var anioHoy = new Date().getFullYear();
+            var vigs = p.vigencias || [];
+            if (vigs.length) {
+                h += '<div class="igac-origen"><b>Viene de:</b> ' + p.origen.map(textoOrigen).join('<br>') +
+                     (p.vigencia_cubierta ? '<br><b>' + esc(p.vigencia_cubierta.anio) + ' ya está pagado en el predio de origen</b>: ' + textoPagoOrigen(p.vigencia_cubierta) + '. El predio nuevo nace con ese año pagado en $0.' : '') + '</div>';
+            } else if (p.origen && p.origen.length) {
+                var anioHoy = anioCurso;
                 h += '<div class="igac-origen"><b>Viene de:</b> ' + p.origen.map(textoOrigen).join('<br>') +
                      (p.vigencia_cubierta
                         ? '<br><b>' + esc(p.vigencia_cubierta.anio) + ' ya está pagado en el predio de origen</b>: ' + textoPagoOrigen(p.vigencia_cubierta) +
@@ -517,14 +588,20 @@
             if (PUEDE) {
                 var zonas = (plan.zonas || []).map(function (z) { return '<option value="' + z.id + '"' + (Number(z.id) === Number(p.despues.id_zona) ? ' selected' : '') + '>' + esc(z.descripcion) + '</option>'; }).join('');
                 var idc = 'igac-n' + String(p.numero_predial).replace(/\D/g, '');
-                var sinCubrir = p.origen && p.origen.length ? Math.min(Math.min.apply(null, p.origen.map(function (o) { return Number(o.al_dia) || 0; })), new Date().getFullYear() - 1) : '';
-                h += '<div class="row m-t-10 igac-nuevo" data-numero="' + esc(p.numero_predial) + '">' +
+                var sinCubrir = p.origen && p.origen.length ? Math.min(Math.min.apply(null, p.origen.map(function (o) { return Number(o.al_dia) || 0; })), anioCurso - 1) : '';
+                h += '<div class="row m-t-10 igac-nuevo" data-numero="' + esc(p.numero_predial) + '" data-origen="' + esc((p.origen || []).map(function (o) { return o.id_predio; }).join(' ')) + '">' +
                      '<div class="col-sm-4"><label class="control-label" for="' + idc + '-t">Tarifa (por mil)</label><input type="text" inputmode="decimal" id="' + idc + '-t" class="form-control" name="tarifa_actual" required></div>' +
-                     '<div class="col-sm-4"><label class="control-label" for="' + idc + '-a">Último año pagado</label><input type="number" min="1900" max="' + new Date().getFullYear() + '" id="' + idc + '-a" class="form-control" name="ultimo_anio_pago" value="' + esc(p.ultimo_anio_sugerido == null ? '' : p.ultimo_anio_sugerido) + '" required></div>' +
+                     (vigs.length ? '' : '<div class="col-sm-4"><label class="control-label" for="' + idc + '-a">Último año pagado</label><input type="number" min="1900" max="' + anioCurso + '" id="' + idc + '-a" class="form-control" name="ultimo_anio_pago" value="' + esc(p.ultimo_anio_sugerido == null ? '' : p.ultimo_anio_sugerido) + '" required></div>') +
                      '<div class="col-sm-4"><label class="control-label" for="' + idc + '-z">Zona</label><select id="' + idc + '-z" class="form-control" name="id_zona">' + zonas + '</select></div>' +
                      (p.vigencia_cubierta ? '<div class="col-sm-12"><label style="font-weight:normal;font-size:13px;"><input type="checkbox" name="cubrir_anio" checked data-anio="' + esc(p.vigencia_cubierta.anio) + '" data-sin-cubrir="' + esc(sinCubrir) + '"> Dar ' + esc(p.vigencia_cubierta.anio) +
-                        ' por pagado (lo pagó el predio de origen). Desmárquelo solo si el predio nuevo sí debe ese año: el último año pagado baja al anterior.</label></div>' : '') + '</div>';
+                        ' por pagado (lo pagó el predio de origen). Desmárquelo solo si el predio nuevo sí debe ese año' + (vigs.length ? '' : ': el último año pagado baja al anterior') + '.</label></div>' : '') +
+                     (vigs.length ? '<div class="col-sm-12">' + casillasVigencias(p, vigs, idc) + '</div>' : '') + '</div>';
             }
+        }
+        if (p.pide_tarifa && p.accion === 'cambio' && !hecho && PUEDE && plan.resolucion.estado === 'pendiente') {
+            var idt = 'igac-t' + String(p.numero_predial).replace(/\D/g, ''), tarifaHoy = String(p.antes.tarifa_actual == null ? '' : Number(p.antes.tarifa_actual)).replace('.', ',');
+            h += '<div class="m-t-10" style="max-width: 220px;"><label class="control-label" for="' + idt + '">Tarifa (por mil)</label>' +
+                 '<input type="text" inputmode="decimal" id="' + idt + '" class="form-control igac-tarifa" data-numero="' + esc(p.numero_predial) + '" data-orig="' + esc(tarifaHoy) + '" value="' + esc(tarifaHoy) + '"></div>';
         }
         h += pintarArchivo(p.numero_predial, plan);
         return h + '</div>';
@@ -575,6 +652,7 @@
         pedir('GET', '/igac/resolucion/' + id).then(function (plan) {
             if (mio !== abriendo) return;
             var r = plan.resolucion;
+            anioCurso = Number(plan.anio) || anioCurso;
             var editaDatos = PUEDE && (r.estado === 'pendiente' || r.estado === 'aplicada');
             document.getElementById('igac-detalle-titulo').textContent = 'Resolución ' + r.resolucion;
             var h = '';
@@ -637,8 +715,25 @@
             cuerpo.querySelectorAll('input[name=cubrir_anio]').forEach(function (cb) {
                 cb.addEventListener('change', function () {
                     var anio = cb.closest('.igac-nuevo').querySelector('input[name=ultimo_anio_pago]');
+                    if (!anio) return;   // con casillas de vigencias, el último año sale de ellas
                     if (!cb.checked && Number(anio.value) >= Number(cb.getAttribute('data-anio'))) anio.value = cb.getAttribute('data-sin-cubrir') || (Number(cb.getAttribute('data-anio')) - 1);
                     if (cb.checked && Number(anio.value) < Number(cb.getAttribute('data-anio'))) anio.value = cb.getAttribute('data-anio');
+                });
+            });
+
+            cuerpo.querySelectorAll('.igac-nuevo').forEach(function (div) {
+                resumirVigencias(div);
+                div.addEventListener('change', function (ev) {
+                    resumirVigencias(div);
+                    if (!ev.target.classList.contains('igac-vig-anio')) return;
+                    // La vigencia pasa a todos los que salen del mismo predio, o a ninguno.
+                    var origen = div.getAttribute('data-origen').split(' ');
+                    cuerpo.querySelectorAll('.igac-nuevo').forEach(function (otro) {
+                        var c = otro.querySelector('.igac-vig-anio[value="' + ev.target.value + '"]');
+                        if (otro === div || !c || c.disabled || !otro.getAttribute('data-origen').split(' ').some(function (o) { return origen.indexOf(o) >= 0; })) return;
+                        c.checked = ev.target.checked;
+                        resumirVigencias(otro);
+                    });
                 });
             });
 
@@ -646,23 +741,43 @@
             if (ap) ap.addEventListener('click', function () {
                 var datos = leerDatos();
                 if (!datos) return;
-                var nuevos = {}, falta = false;
+                var nuevos = {}, cambios = {}, falta = false, sinAvaluo = null;
                 cuerpo.querySelectorAll('.igac-nuevo').forEach(function (div) {
                     var d = {};
-                    div.querySelectorAll('input,select').forEach(function (el) {
+                    div.querySelectorAll('input[name],select[name]').forEach(function (el) {
                         d[el.name] = el.type === 'checkbox' ? el.checked : el.value;
                         if (el.required && !el.value) falta = true;
                     });
+                    if (div.querySelector('.igac-vig-anio')) {
+                        d.vigencias = []; d.avaluos = {};
+                        div.querySelectorAll('.igac-vig-anio').forEach(function (c) {
+                            if (!c.checked) return;
+                            d.vigencias.push(Number(c.value));
+                            var av = div.querySelector('.igac-vig-avaluo[data-anio="' + c.value + '"]');
+                            if (!av) return;
+                            d.avaluos[c.value] = av.value.trim();
+                            if (!sinAvaluo && !/^\d{4,13}$/.test(av.value.replace(/[\s$.]/g, ''))) sinAvaluo = { campo: av, anio: c.value, numero: div.getAttribute('data-numero') };
+                        });
+                    }
                     nuevos[div.getAttribute('data-numero')] = d;
                 });
-                if (falta) { alert('Escriba la tarifa y el último año pagado de los predios nuevos.'); return; }
+                if (falta) { alert('Escriba la tarifa de los predios nuevos (y el último año pagado, si lo pide).'); return; }
+                if (sinAvaluo) { alert('La resolución no trae el avalúo de ' + sinAvaluo.anio + ' del predio ' + sinAvaluo.numero + '. Escríbalo en pesos o desmarque ese año.'); sinAvaluo.campo.focus(); return; }
+                var tarifaMala = null;
+                cuerpo.querySelectorAll('.igac-tarifa').forEach(function (el) {
+                    var v = el.value.trim();
+                    if (v === el.getAttribute('data-orig')) return;
+                    if (!/^\d+([.,]\d+)?$/.test(v)) { tarifaMala = tarifaMala || el; return; }
+                    cambios[el.getAttribute('data-numero')] = { tarifa_actual: v };
+                });
+                if (tarifaMala) { alert('La tarifa del predio ' + tarifaMala.getAttribute('data-numero') + ' debe ser un número (por mil), por ejemplo 5,5.'); tarifaMala.focus(); return; }
                 var malo = Object.keys(nuevos).filter(function (n) { return !/^\d+([.,]\d+)?$/.test(String(nuevos[n].tarifa_actual).trim()); });
                 if (malo.length) { alert('La tarifa del predio ' + malo[0] + ' debe ser un número (por mil), por ejemplo 9,5.'); return; }
-                var choca = Object.keys(nuevos).filter(function (n) { return nuevos[n].cubrir_anio === false && Number(nuevos[n].ultimo_anio_pago) >= new Date().getFullYear(); });
-                if (choca.length) { alert('El predio ' + choca[0] + ' no queda con ' + new Date().getFullYear() + ' pagado: su último año pagado debe ser anterior.'); return; }
+                var choca = Object.keys(nuevos).filter(function (n) { return nuevos[n].cubrir_anio === false && nuevos[n].ultimo_anio_pago && Number(nuevos[n].ultimo_anio_pago) >= anioCurso; });
+                if (choca.length) { alert('El predio ' + choca[0] + ' no queda con ' + anioCurso + ' pagado: su último año pagado debe ser anterior.'); return; }
                 if (!confirm('¿Aplicar la resolución ' + r.resolucion + ' a ' + plan.predios.length + ' predio(s)? Se puede deshacer.')) return;
                 ap.disabled = true;
-                pedir('POST', '/igac/resolucion/' + r.id + '/aplicar', { fecha: datos.fecha, asunto: datos.asunto, nuevos: nuevos }).then(function (j) {
+                pedir('POST', '/igac/resolucion/' + r.id + '/aplicar', { fecha: datos.fecha, asunto: datos.asunto, nuevos: nuevos, cambios: cambios }).then(function (j) {
                     alert(j.mensaje); location.reload();
                 }).catch(function (e) { alert(e.message); ap.disabled = false; });
             });
@@ -711,11 +826,35 @@
 
     var botonEliminar = document.getElementById('igac-eliminar');
     if (botonEliminar) botonEliminar.addEventListener('click', function () {
-        if (!confirm('¿Eliminar el archivo ' + botonEliminar.getAttribute('data-archivo') + '?\n\nNinguna de sus resoluciones está aplicada, así que ningún predio cambia. El archivo deja de aparecer en la lista y queda registrado quién lo eliminó.')) return;
+        var ya = Number(botonEliminar.getAttribute('data-aplicadas'));
+        if (!confirm('¿Eliminar el archivo ' + botonEliminar.getAttribute('data-archivo') + '?\n\n' + (ya
+            ? 'Tiene ' + ya + (ya === 1 ? ' resolución aplicada: sigue aplicada' : ' resoluciones aplicadas: siguen aplicadas') + ', los predios quedan como están y se puede ver o deshacer en "Resoluciones aplicadas". Las que faltan por aplicar ya no se podrán aplicar desde este archivo.'
+            : 'Ninguna de sus resoluciones está aplicada, así que ningún predio cambia.') + '\n\nEl archivo deja de aparecer en la lista y queda registrado quién lo eliminó.')) return;
         botonEliminar.disabled = true;
         pedir('POST', '/igac/cargue/' + CARGUE + '/eliminar', {}).then(function (j) {
             alert(j.mensaje); location.href = '{{ route('igac.archivo') }}';
         }).catch(function (e) { alert(e.message); botonEliminar.disabled = false; });
+    });
+    // En qué resoluciones está un predio (2026-12-22).
+    var formBuscar = document.getElementById('igac-buscar'), buscando = 0;
+    if (formBuscar) formBuscar.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var caja = document.getElementById('igac-buscar-resultado'), q = document.getElementById('igac-buscar-texto').value.trim(), mio = ++buscando;
+        if (!q) { caja.innerHTML = ''; return; }
+        caja.innerHTML = '<p><i class="fa fa-spinner fa-spin"></i> Buscando...</p>';
+        pedir('GET', '/igac/buscar?q=' + encodeURIComponent(q)).then(function (j) {
+            if (mio !== buscando) return;
+            if (!j.filas.length) { caja.innerHTML = '<p class="text-muted">Ninguna resolución cargada toca ese predio.</p>'; return; }
+            var que = { cancela: ['Se cancela', 'cancela'], nuevo: ['Predio nuevo', 'nuevo'], cambio: ['Cambio', 'cambio'], informativo: ['Sin cambios', 'informativo'] };
+            caja.innerHTML = '<div class="table-responsive"><table class="table table-hover igac-tabla"><thead><tr><th>Predio</th><th>Qué le pasa</th><th>Resolución</th><th>Fecha</th><th>Estado</th><th></th></tr></thead><tbody>' + j.filas.map(function (f) {
+                var rel = f.relacion.length ? '<div class="text-muted" style="font-size:12px;">' + (f.accion === 'nuevo' ? 'Sale de ' : 'Lo reemplaza' + (f.relacion.length > 1 ? 'n ' : ' ')) + f.relacion.slice(0, 4).map(esc).join(', ') + (f.relacion.length > 4 ? ' y ' + (f.relacion.length - 4) + ' más' : '') + '</div>' : '';
+                return '<tr><td class="igac-num">' + esc(f.numero_predial) + (f.anterior && /[1-9]/.test(f.anterior) ? '<div class="text-muted" style="font-size:12px;">anterior ' + esc(f.anterior) + '</div>' : '') + (f.matricula ? '<div class="text-muted" style="font-size:12px;">matrícula ' + esc(f.matricula) + '</div>' : '') + '</td>' +
+                    '<td><span class="igac-accion ' + que[f.accion][1] + '">' + que[f.accion][0] + '</span>' + rel + '</td><td class="igac-num">' + esc(f.resolucion) + '</td><td class="igac-num">' + fechaCorta(f.fecha) + '</td>' +
+                    '<td><span class="igac-estado ' + esc(f.estado) + '">' + (f.estado === 'aplicada' ? 'Aplicada' : 'Pendiente') + '</span>' + (f.estado === 'aplicada' && f.aplicada_en ? '<div class="text-muted" style="font-size:12px;">el ' + fechaCorta(f.aplicada_en) + '</div>' : '') + '</td>' +
+                    '<td class="text-right"><button type="button" class="btn btn-sm btn-default btn-outline" data-abrir="' + f.id + '">Ver</button></td></tr>';
+            }).join('') + '</tbody></table></div>' + (j.hay_mas ? '<p class="text-muted">Hay más resultados: escriba más números del código.</p>' : '');
+            caja.querySelectorAll('[data-abrir]').forEach(function (b) { b.addEventListener('click', function () { abrir(b.getAttribute('data-abrir')); }); });
+        }).catch(function (e) { if (mio === buscando) caja.innerHTML = '<div class="alert alert-warning">' + esc(e.message) + '</div>'; });
     });
     document.querySelectorAll('.igac-ver').forEach(function (b) { b.addEventListener('click', function () { abrir(b.getAttribute('data-id')); }); });
 })();

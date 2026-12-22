@@ -62,12 +62,12 @@ class IgacArchivoController extends Controller
     {
         try {
             return response()->json(['ok' => true] + (array) $fn());
-        } catch (RuntimeException $e) {
-            return response()->json(['ok' => false, 'mensaje' => $e->getMessage()], 422);
-        } catch (QueryException $e) {
+        } catch (QueryException $e) { // va primero: también es una RuntimeException
             // El detalle (con la consulta) queda en el log; a la pantalla va un mensaje sin SQL.
             Log::error('IGAC: error de base de datos', ['error' => $e->getMessage()]);
             return response()->json(['ok' => false, 'mensaje' => 'La base de datos rechazó la operación y no se guardó nada. Avise a soporte (queda registrado en el log).'], 500);
+        } catch (RuntimeException $e) {
+            return response()->json(['ok' => false, 'mensaje' => $e->getMessage()], 422);
         }
     }
 
@@ -154,6 +154,7 @@ class IgacArchivoController extends Controller
                 'fecha' => $request->input('fecha') ?: null,
                 'asunto' => $request->has('asunto') ? (string) $request->input('asunto') : null,
                 'nuevos' => (array) $request->input('nuevos', []),
+                'cambios' => (array) $request->input('cambios', []),
             ]);
             return $r + ['mensaje' => 'Resolución aplicada a ' . $r['predios'] . ' predio(s).'];
         });
@@ -186,6 +187,9 @@ class IgacArchivoController extends Controller
                     ResolucionesIgac::aplicar($res->id, $request->session()->get('userid'));
                     $hechas++;
                 } catch (RuntimeException $e) {
+                    if ($e instanceof QueryException) {
+                        Log::error('IGAC: error de base de datos al aplicar ' . $res->resolucion, ['error' => $e->getMessage()]);
+                    }
                     $saltadas[] = $res->resolucion;
                 }
             }
@@ -194,13 +198,22 @@ class IgacArchivoController extends Controller
         });
     }
 
-    /** Elimina un archivo cargado que no tenga resoluciones aplicadas (2026-12-17). */
+    /** Elimina un archivo de la lista. Lo que ya se aplicó sigue aplicado y se puede consultar o deshacer (2026-12-22). */
     public function eliminarCargue(Request $request, $id)
     {
         return $this->responder(function () use ($request, $id) {
             $r = ResolucionesIgac::eliminarCargue((int) $id, $request->session()->get('userid'));
-            return ['mensaje' => 'Archivo ' . $r['archivo'] . ' eliminado (' . $r['resoluciones'] . ' resolución(es) sin aplicar). Ningún predio cambió.'
+            return ['mensaje' => 'Archivo ' . $r['archivo'] . ' eliminado de la lista (' . $r['resoluciones'] . ' resolución(es) sin aplicar). Ningún predio cambió.'
+                . ($r['aplicadas'] ? ' ' . $r['aplicadas'] . ' ya aplicada(s) siguen en "Resoluciones aplicadas".' : '')
                 . ($r['devueltas'] ? ' ' . $r['devueltas'] . ' resolución(es) que este archivo había reemplazado vuelven a estar pendientes en el archivo anterior.' : '')];
+        });
+    }
+
+    /** En qué resoluciones está un predio (2026-12-22). */
+    public function buscar(Request $request)
+    {
+        return $this->responder(function () use ($request) {
+            return ResolucionesIgac::buscarPredioEnResoluciones($request->query('q'));
         });
     }
 
