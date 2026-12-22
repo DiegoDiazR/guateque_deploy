@@ -22,6 +22,8 @@
     @media (max-width: 767px) { .igac-cols { grid-template-columns: 1fr; } }
     .igac-cols h6 { margin: 0 0 4px; font-weight: 600; color: #6b7880; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
     .igac-cols ol { padding-left: 18px; margin: 0; }
+    .igac-ficha { margin-top: 8px; font-size: 13px; }
+    .igac-ficha p { margin: 0 0 4px; }
     .igac-cambios { width: 100%; font-size: 13px; margin-top: 8px; }
     .igac-cambios td { padding: 3px 6px; border-top: 1px solid #f0f2f4; }
     .igac-cambios td:first-child { color: #6b7880; width: 30%; }
@@ -402,6 +404,40 @@
         return h + '</details>';
     }
 
+    // Años seguidos juntos: 2019, 2022 a 2026.
+    function listaAnios(anios) {
+        var tramos = [];
+        anios.forEach(function (a) {
+            var t = tramos[tramos.length - 1];
+            if (t && t[1] === a - 1) t[1] = a; else tramos.push([a, a]);
+        });
+        return tramos.map(function (t) { return t[0] === t[1] ? t[0] : t[0] + (t[1] === t[0] + 1 ? ' y ' : ' a ') + t[1]; }).join(', ');
+    }
+
+    function textoDeuda(d, pendiente) {
+        if (!d) return '<p class="text-muted">—</p>';
+        var n = (d.anios || []).length, ac = d.en_acuerdo || [], sin = d.sin_liquidar || [];
+        var h = '<p>' + (n ? '<b>' + (pendiente ? 'Debe ' : 'Debía ') + n + (n === 1 ? ' vigencia: ' : ' vigencias: ') + esc(listaAnios(d.anios)) + '.</b>'
+                           : (sin.length ? 'No tiene vigencias pendientes registradas.' : 'No tiene vigencias pendientes.')) + '</p>';
+        if (ac.length) h += '<p>En acuerdo de pago: ' + esc(listaAnios(ac)) + '.</p>';
+        if (sin.length) h += '<p>Sin liquidar todavía: ' + esc(listaAnios(sin)) + '.</p>';
+        if ((n || sin.length) && pendiente) {
+            h += '<p class="text-muted">El sistema no traslada estas vigencias: quedan en el predio cancelado. Revise el último año pagado de los predios nuevos, porque los años posteriores se les pueden cobrar a ellos.</p>';
+        }
+        return h;
+    }
+
+    // El predio que se cancela, con todos sus datos (2026-12-21). De una resolución aplicada, como estaba ese día.
+    function pintarFichaCancelado(p, plan, hecho) {
+        var f = (hecho && hecho.ficha) || p.ficha;
+        // Sin ficha guardada se muestra la de hoy, solo si ese número sigue siendo el mismo predio.
+        if (!f || (hecho && !hecho.ficha && Number(hecho.id_predio) !== Number(p.id_predio))) return '';
+        var titulo = !hecho ? 'Datos del predio hoy' : (hecho.ficha ? 'Datos del predio cuando se aplicó la resolución' : 'Datos del predio hoy (la resolución se aplicó antes de que el sistema guardara cómo estaba)');
+        return '<div class="igac-cols igac-ficha"><div><h6>' + titulo + '</h6><table class="igac-cambios"><tbody>' +
+            plan.campos_ficha.map(function (c) { return '<tr><td>' + esc(plan.nombres[c] || c) + '</td><td>' + valorCampo(c, f.campos[c]) + '</td></tr>'; }).join('') +
+            '</tbody></table></div><div><h6>Propietarios</h6>' + listaPropietarios(f.propietarios) + '<h6 class="m-t-10">' + (hecho && hecho.ficha ? 'Lo que debía ese día' : 'Lo que debe hoy') + '</h6>' + textoDeuda(f.deuda, !hecho) + '</div></div>';
+    }
+
     function pintarPredio(p, plan, hecho) {
         var acc = hecho && hecho.accion ? hecho.accion : p.accion;
         var etiqueta = { cambio: 'Cambio', nuevo: 'Predio nuevo', cancela: 'Se cancela', informativo: 'Sin cambios' }[acc] || acc;
@@ -417,7 +453,9 @@
             if (hecho.accion === 'informativo') {
                 h += '<p class="text-muted" style="font-size:13px;">El archivo solo traía matrícula o avalúos de este predio: no se cambió nada en el sistema.</p>';
             } else {
-                if (hecho.accion !== 'cancela') {
+                if (hecho.accion === 'cancela') {
+                    h += pintarFichaCancelado(p, plan, hecho);
+                } else {
                     var antesProp = hecho.propietarios_antes ? listaPropietarios(hecho.propietarios_antes) : '<p class="text-muted" style="font-size:13px;">' + (hecho.creado ? 'Predio creado por la resolución.' : 'Sin cambio de propietarios.') + '</p>';
                     h += '<div class="igac-cols"><div><h6>Propietarios antes de aplicar</h6>' + antesProp + '</div><div><h6>Propietarios que dejó la resolución</h6>' + listaPropietarios(p.propietarios_despues) + '</div></div>';
                 }
@@ -441,7 +479,9 @@
         } else {
             if (p.accion === 'informativo') {
                 h += '<p class="text-muted m-t-10" style="font-size:13px;">El archivo solo trae matrícula o avalúos de este predio: no se cambia nada en el sistema.</p>';
-            } else if (p.accion !== 'cancela') {
+            } else if (p.accion === 'cancela') {
+                h += pintarFichaCancelado(p, plan, null);
+            } else {
                 h += '<div class="igac-cols"><div><h6>Propietarios hoy</h6>' + listaPropietarios(p.propietarios_antes) + '</div>' +
                      '<div><h6>Propietarios según la resolución' + (p.cambia_propietarios ? '' : ' (sin cambio)') + '</h6>' + listaPropietarios(p.propietarios_despues) + '</div></div>';
             }

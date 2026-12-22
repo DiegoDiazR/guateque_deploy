@@ -401,6 +401,8 @@ class ResolucionesIgac
             if ($accion === 'informativo') {
                 // Nada que escribir en predios.
             } elseif ($accion === 'cancela') {
+                // Para ver qué predio se cancela, con lo que debe (2026-12-21): su deuda no pasa a los predios nuevos.
+                $p['ficha'] = $actual ? self::fichaCancelado($actual->id, $p['antes'], $p['propietarios_antes']) : null;
                 if (!$actual) {
                     $p['avisos'][] = 'El predio a cancelar no está en la base: no hay nada que cambiar.';
                 } elseif ((int) $actual->estado === 0) {
@@ -559,6 +561,57 @@ class ResolucionesIgac
         ];
     }
 
+    /** Columnas de predios que se muestran del predio que se cancela. */
+    const CAMPOS_FICHA = ['codigo_predio', 'codigo_predio_anterior', 'matricula', 'direccion', 'destino_economico', 'area_metros',
+                          'area_hectareas', 'area_construida', 'avaluo', 'tarifa_actual', 'ultimo_anio_pago'];
+
+    /** Cómo está el predio que se cancela: sus datos, sus propietarios y lo que debe. */
+    private static function fichaCancelado($idPredio, $antes, $propietarios)
+    {
+        $matricula = DB::table('predios_datos')->where('id_predio', $idPredio)->orderByDesc('id')->value('matricula_inmobiliaria');
+        return [
+            'campos' => array_intersect_key(['matricula' => trim((string) $matricula)] + $antes, array_flip(self::CAMPOS_FICHA)),
+            'propietarios' => $propietarios, 'deuda' => self::vigenciasPendientes($idPredio),
+        ];
+    }
+
+    /**
+     * Lo que debe un predio: 'anios' (sin pagar, sin anular y sin prescribir), 'en_acuerdo' (cuáles de esos están en un
+     * acuerdo de pago activo) y 'sin_liquidar' (años sin vigencia desde el último pagado hasta hoy: las crea el cálculo
+     * cuando alguien consulta el predio, así que "no debe" no quiere decir que las pagó).
+     */
+    public static function vigenciasPendientes($idPredio)
+    {
+        $anio = (int) date('Y');
+        $filas = DB::table('predios_pagos')->where('id_predio', $idPredio)->orderBy('ultimo_anio')->get(['ultimo_anio', 'pagado', 'anulada', 'prescrito', 'acuerdo']);
+        // El acuerdo activo está en su tabla; la marca de predios_pagos no siempre se pone.
+        $acuerdos = DB::table('predios_acuerdos_pago')->where('id_predio', $idPredio)->where('estado_acuerdo', 1)->get(['anio_inicial_acuerdo', 'anio_final_acuerdo']);
+        $ultimo = (int) DB::table('predios')->where('id', $idPredio)->value('ultimo_anio_pago');
+        $debe = $enAcuerdo = $hay = [];
+        foreach ($filas as $f) {
+            $a = (int) $f->ultimo_anio;
+            $hay[$a] = true;
+            if ((int) $f->anulada !== 0) {
+                continue;
+            }
+            if ((int) $f->pagado !== 0) {
+                $ultimo = max($ultimo, $a);
+            } elseif ((int) $f->prescrito === 0) {
+                $debe[$a] = $a;
+                if ((int) $f->acuerdo !== 0 || $acuerdos->contains(function ($x) use ($a) { return $a >= (int) $x->anio_inicial_acuerdo && $a <= (int) $x->anio_final_acuerdo; })) {
+                    $enAcuerdo[$a] = $a;
+                }
+            }
+        }
+        $sinLiquidar = [];
+        for ($a = $ultimo > 1900 ? $ultimo + 1 : $anio; $a <= $anio; $a++) {
+            if (!isset($hay[$a])) {
+                $sinLiquidar[] = $a;
+            }
+        }
+        return ['anios' => array_values($debe), 'en_acuerdo' => array_values($enAcuerdo), 'sin_liquidar' => $sinLiquidar];
+    }
+
     /**
      * De qué predio(s) sale un predio nuevo: el del código anterior que trae el archivo y, si no lo trae o no está en
      * la base, los que la misma resolución cancela o modifica (desenglobe, englobe). Con varios se sugiere el año
@@ -700,6 +753,10 @@ class ResolucionesIgac
                         $registro[] = $hecho;
                         continue;
                     }
+                    if ($p['accion'] === 'cancela') {
+                        // Cómo estaba el predio ese día: solo para mostrarlo después; Deshacer no lo usa.
+                        $hecho['ficha'] = $p['ficha'];
+                    }
                     if ($p['despues']) {
                         $hecho['campos_antes'] = array_intersect_key($p['antes'], $p['despues']);
                         $hecho['campos_despues'] = $p['despues'];
@@ -737,9 +794,13 @@ class ResolucionesIgac
             if ($asunto !== trim((string) $res->asunto)) {
                 self::bitacora('asunto', ['antes' => $res->asunto, 'despues' => $asunto, 'al_aplicar' => true], $idUsuario, $res->id_cargue, $res->id);
             }
+            $json = json_encode($registro, JSON_UNESCAPED_UNICODE);
+            if ($json === false) {
+                throw new RuntimeException('No se pudo guardar el registro de los cambios (' . json_last_error_msg() . '): sin él no se podría deshacer.');
+            }
             DB::table('igac_resoluciones')->where('id', $idRes)->update([
                 'estado' => 'aplicada', 'fecha' => $fecha, 'asunto' => $asunto, 'id_resolucion' => $idResolucion,
-                'cambios' => json_encode($registro, JSON_UNESCAPED_UNICODE), 'id_usuario' => $idUsuario,
+                'cambios' => $json, 'id_usuario' => $idUsuario,
                 'aplicada_en' => now(), 'updated_at' => now(),
             ]);
             return ['predios' => count($registro), 'id_resolucion' => $idResolucion];

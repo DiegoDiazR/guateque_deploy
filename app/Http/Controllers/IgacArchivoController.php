@@ -135,7 +135,8 @@ class IgacArchivoController extends Controller
     {
         return $this->responder(function () use ($id) {
             $plan = ResolucionesIgac::plan((int) $id);
-            $plan['nombres'] = ResolucionesIgac::NOMBRES_CAMPOS;
+            $plan['nombres'] = ResolucionesIgac::NOMBRES_CAMPOS + ['matricula' => 'Matrícula inmobiliaria'];
+            $plan['campos_ficha'] = ResolucionesIgac::CAMPOS_FICHA;
             $plan['zonas'] = DB::table('zonas')->orderBy('id')->get();
             // Para revisar la subida tal cual (2026-12-17): lo que trae el archivo, lo que hizo al aplicarse y quién corrigió qué.
             $plan['archivo'] = ResolucionesIgac::archivoDe($plan['resolucion']);
