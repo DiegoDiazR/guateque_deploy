@@ -57,8 +57,27 @@ Hecho y probado en la copia local (base de Guateque + archivo de Paipa de diciem
   resolución no entra en "Aplicar las que no necesitan revisión".
 - **Tarifa de los que cambian**: se puede escribir al aplicar. Si el predio pasa de lote a construido (o al revés) sale un aviso.
 - **Buscar un predio** (`GET igac/buscar`): por código, código anterior o matrícula, en qué resolución se canceló, nació o cambió.
-- **Eliminar un archivo con resoluciones aplicadas**: sale de la lista; lo aplicado sigue aplicado y se ve o se deshace en
-  "Resoluciones aplicadas". Si se deshace, queda "eliminada", y la copia que se haya cargado en otro archivo pasa a pendiente.
+- Sin cambios en la base de datos.
+
+## Pedido en la reunión del 2026-12-28 (solo Paipa, 2026-12-29)
+
+- **Una sola lista con lo que está por revisar** (`porRevisar`), de todos los archivos cargados, en orden de expedición. Ya no hay
+  selector de archivo. Lo aplicado solo sale abajo, en "Resoluciones aplicadas".
+- **Cargar otra vez es sobrescribir**: se reconoce por el número de la resolución, aunque el archivo tenga otro nombre. La copia anterior
+  queda "reemplazada" y no se lista. Si ya estaba aplicada no se carga otra vez, y la pantalla lo dice (`resumenCargue`).
+- **Eliminar al lado de Revisar** (`POST igac/resolucion/{id}/eliminar`, `eliminarPendiente`): solo lo que está por revisar. Una aplicada no
+  se elimina, se deshace. Si un archivo trajo varias, hay un botón para eliminar todas las suyas por revisar (`eliminarCargue`).
+  Al eliminar ya no vuelve a salir la copia anterior. No se borra nada de la base: queda "eliminada", con quién y cuándo en `igac_bitacora`.
+- **Un solo buscador**, en las aplicadas: número, asunto, código del predio, código anterior o matrícula.
+- **Avalúos**: se muestran los de la lista "VIGENCIA FISCAL" hasta el año en curso. El del encabezado, que rige desde el año siguiente,
+  solo sale si la resolución no trae otro, y se dice desde cuándo rige. Es solo lo que se muestra: el avalúo que se escribe en el predio no cambió.
+- **Último pago e histórico** (`pagosDe`): antes de los avalúos sale el último año pagado, el día y el valor; debajo, los últimos 5 años
+  (avalúo, día y valor, o si está sin pagar). En un predio nuevo, los del predio de donde viene. Solo se muestran: no se copia ningún pago.
+- El orden ("Primero hay que aplicar...") y "Aplicar las que no necesitan revisión" miran todos los archivos, no uno solo. Si una más nueva
+  ya se aplicó al mismo predio, la vieja sale con un aviso y no entra en "Aplicar las que no necesitan revisión": la decide una persona.
+- Al cargar otra vez pasan la fecha y el asunto escritos a mano, tenga o no PDF. Si la resolución ya estaba aplicada y le faltaba el PDF, el
+  PDF que se suba queda en la aplicada.
+- "Agregar PDF" (`POST igac/pdf`) busca la resolución por el número del nombre del PDF.
 - Sin cambios en la base de datos.
 
 ## Pendiente de decidir (Juan / Secretaría)
@@ -67,10 +86,12 @@ Hecho y probado en la copia local (base de Guateque + archivo de Paipa de diciem
   en la llamada: el predio nuevo toma el estrato del anterior; urbano sin estrato, 3; si sigue siendo lote, por avalúo; las del 14 por
   mil no se cambian; siempre se puede corregir a mano. Falta la sección 3 de la tabla y qué letra del IGAC es cada uso.
 - Los avalúos de 2027 que ya traen las resoluciones: el año 2027 no está creado en el sistema. Falta definir cuándo y cómo entran.
+- Resolución 864 (251 predios que pasan de lote a construidos y solo traen el avalúo de 2027): si queda para 2027 y con qué tarifa.
+- Histórico de los últimos 5 años en los predios nuevos: ya se muestra el del predio anterior; falta saber si además hay que copiarlo.
 - Cómo se cobran los años en cobro coactivo que se quedan en un predio cancelado: la factura y el portal solo ven predios activos.
 
 ## Pruebas (carpeta `scripts_local`, no va al repositorio)
 
-- `probar_2026_12_22_igac_vigencias.php` (71). Las suites del IGAC se corren una por una: en la misma base se bloquean entre sí.
+- `probar_2026_12_29_igac_lista.php` (57) y `probar_2026_12_22_igac_vigencias.php` (71). Las suites del IGAC se corren una por una: en la misma base se bloquean entre sí.
 - `probar_2026_12_07_roles.php` (43), `probar_2026_12_07_igac.php` (55, todo dentro de una transacción que se deshace),
   `probar_2026_11_30.php` (82).

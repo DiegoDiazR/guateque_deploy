@@ -301,7 +301,9 @@ Route::middleware(['checkdb', 'opcion:registro_resolucion_igac'])->group(functio
         Route::post('igac/cargue/{id}/lineas', [IgacArchivoController::class, 'lineas'])->where('id', '[0-9]+');
         Route::post('igac/cargue/{id}/cerrar', [IgacArchivoController::class, 'cerrar'])->where('id', '[0-9]+');
         Route::post('igac/cargue/{id}/pdf', [IgacArchivoController::class, 'pdf'])->where('id', '[0-9]+');
-        Route::post('igac/cargue/{id}/aplicar_todas', [IgacArchivoController::class, 'aplicarTodas'])->where('id', '[0-9]+');
+        Route::post('igac/pdf', [IgacArchivoController::class, 'pdf']);
+        Route::post('igac/aplicar_todas', [IgacArchivoController::class, 'aplicarTodas']);
+        Route::post('igac/resolucion/{id}/eliminar', [IgacArchivoController::class, 'eliminar'])->where('id', '[0-9]+');
         Route::post('igac/resolucion/{id}/aplicar', [IgacArchivoController::class, 'aplicar'])->where('id', '[0-9]+');
         Route::post('igac/resolucion/{id}/deshacer', [IgacArchivoController::class, 'deshacer'])->where('id', '[0-9]+');
         Route::post('igac/resolucion/{id}/datos', [IgacArchivoController::class, 'datos'])->where('id', '[0-9]+');

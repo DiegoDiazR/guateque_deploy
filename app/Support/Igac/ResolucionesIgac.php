@@ -132,12 +132,13 @@ class ResolucionesIgac
                 // Ya aplicada en otro cargue: esta copia queda como repetida (no se aplica dos veces).
                 // Solo pendiente en otro cargue: el archivo nuevo la reemplaza (sirve para volver a cargar un archivo
                 // que se leyó mal); la vieja queda como reemplazada y ya no se puede aplicar.
+                // Bloquea primero las pendientes: si alguien está aplicando una en este momento, espera a que termine.
+                $viejas = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('resolucion', $g->resolucion)
+                    ->where('id_cargue', '<>', $idCargue)->where('estado', 'pendiente')->orderByDesc('id')->get();
                 $yaEsta = DB::table('igac_resoluciones')->where('resolucion', $g->resolucion)
                     ->where('id_cargue', '<>', $idCargue)->where('estado', 'aplicada')->exists();
                 $heredado = [];
                 if (!$yaEsta) {
-                    $viejas = DB::table('igac_resoluciones')->where('resolucion', $g->resolucion)->where('id_cargue', '<>', $idCargue)
-                        ->where('estado', 'pendiente')->orderByDesc('id')->get();
                     // El PDF ya subido (con su fecha y asunto) pasa al archivo nuevo: no hay que volver a subirlo.
                     foreach ($viejas as $v) {
                         $origen = $v->pdf ? self::carpetaPdf($v->id_cargue) . '/' . basename($v->pdf) : null;
@@ -152,8 +153,12 @@ class ResolucionesIgac
                             }
                         }
                     }
+                    // Sin PDF también pasan la fecha y el asunto que alguien haya escrito.
+                    if (!$heredado && $viejas->isNotEmpty()) {
+                        $heredado = ['fecha' => $viejas[0]->fecha, 'asunto' => $viejas[0]->asunto];
+                    }
                     if ($viejas->isNotEmpty()) {
-                        DB::table('igac_resoluciones')->whereIn('id', $viejas->pluck('id')->all())
+                        DB::table('igac_resoluciones')->whereIn('id', $viejas->pluck('id')->all())->where('estado', 'pendiente')
                             ->update(['estado' => 'reemplazada', 'updated_at' => now()]);
                     }
                 }
@@ -200,7 +205,10 @@ class ResolucionesIgac
         return storage_path('app/igac/' . (int) $idCargue);
     }
 
-    /** Guarda el PDF de una resolución (el nombre trae el número: 15-516-000642-2026.pdf) y toma la fecha. */
+    /**
+     * Guarda el PDF de una resolución (el nombre trae el número: 15-516-000642-2026.pdf) y toma la fecha. Sin cargue lo
+     * pone en la que está por revisar y, si no hay, en la aplicada.
+     */
     public static function guardarPdf($idCargue, $nombre, $contenido)
     {
         if (!preg_match('/(\d{2}-\d{3}-\d{6}-\d{4})\.pdf$/i', (string) $nombre, $m)) {
@@ -210,11 +218,20 @@ class ResolucionesIgac
             return ['ok' => false, 'mensaje' => 'No es un PDF: ' . $nombre];
         }
         $numero = $m[1];
-        $res = DB::table('igac_resoluciones')->where('id_cargue', $idCargue)->where('resolucion', $numero)->first();
+        $res = DB::table('igac_resoluciones')->where('resolucion', $numero)->when($idCargue, function ($q) use ($idCargue) {
+            $q->where('id_cargue', $idCargue);
+        }, function ($q) {
+            $q->whereIn('estado', ['pendiente', 'aplicada'])->orderByRaw("CASE estado WHEN 'pendiente' THEN 0 ELSE 1 END")->orderByDesc('id');
+        })->first();
         if (!$res) {
-            return ['ok' => false, 'mensaje' => 'La resolución ' . $numero . ' no está en el archivo cargado.'];
+            return ['ok' => false, 'mensaje' => 'La resolución ' . $numero . ' no está ' . ($idCargue ? 'en el archivo cargado.' : 'cargada.')];
         }
-        if (DB::table('igac_cargues')->where('id', $idCargue)->value('estado') === 'eliminado') {
+        // La copia de una ya aplicada no se lista: si a la aplicada le falta el PDF, es para ella.
+        if ($res->estado === 'repetida') {
+            $res = DB::table('igac_resoluciones')->where('resolucion', $numero)->where('estado', 'aplicada')->whereNull('pdf')->orderByDesc('id')->first() ?: $res;
+        }
+        $idCargue = $res->id_cargue;
+        if ($res->estado !== 'aplicada' && DB::table('igac_cargues')->where('id', $idCargue)->value('estado') === 'eliminado') {
             return ['ok' => false, 'mensaje' => 'El archivo de la resolución ' . $numero . ' se eliminó.'];
         }
         $carpeta = self::carpetaPdf($idCargue);
@@ -225,11 +242,12 @@ class ResolucionesIgac
         $datos = LectorTxt::fechaDelPdf($contenido);
         $cambios = ['pdf' => $numero . '.pdf', 'updated_at' => now()];
         // Lo que alguien ya escribió a mano (asunto y fecha) no lo pisa el PDF.
-        $aMano = Schema::hasTable('igac_bitacora') && DB::table('igac_bitacora')->where('id_resolucion_igac', $res->id)->whereIn('accion', ['datos', 'asunto'])->exists();
-        if ($datos['fecha'] && $res->estado !== 'aplicada' && !$aMano) {
+        $copias = DB::table('igac_resoluciones')->where('resolucion', $numero)->where('estado', 'reemplazada')->pluck('id')->push($res->id)->all();
+        $aMano = Schema::hasTable('igac_bitacora') && DB::table('igac_bitacora')->whereIn('id_resolucion_igac', $copias)->whereIn('accion', ['datos', 'asunto'])->exists();
+        if ($datos['fecha'] && $res->estado !== 'aplicada' && (!$aMano || !$res->fecha)) {
             $cambios['fecha'] = $datos['fecha'];
         }
-        if ($datos['asunto'] && !$aMano) {
+        if ($datos['asunto'] && (!$aMano || trim((string) $res->asunto) === '')) {
             $cambios['asunto'] = $datos['asunto'];
         }
         DB::table('igac_resoluciones')->where('id', $res->id)->update($cambios);
@@ -544,24 +562,27 @@ class ResolucionesIgac
             }
         }
 
-        // Orden: si una resolución anterior del mismo cargue (sin aplicar) toca uno de estos predios, va primero.
+        // Orden: si una resolución anterior por revisar (de cualquier archivo, 2026-12-29) toca uno de estos predios, va primero.
         if ($res->estado === 'pendiente') {
             $miClave = self::claveOrden($res->resolucion);
-            $otras = DB::table('igac_resoluciones')->where('id_cargue', $res->id_cargue)->where('estado', 'pendiente')
-                ->where('id', '<>', $res->id)->pluck('resolucion')->filter(function ($n) use ($miClave) {
-                    return strcmp(self::claveOrden($n), $miClave) < 0;
-                })->values()->all();
-            if ($otras) {
-                // Por bloques: SQL Server no acepta más de 2.100 parámetros en una consulta.
-                $tocan = [];
-                foreach ($numeros->chunk(500) as $bloque) {
-                    $hallados = DB::table('igac_registro1')->where('id_cargue', $res->id_cargue)
-                        ->whereIn('numero_predial', $bloque->values()->all())->distinct()->pluck('resolucion')->all();
-                    $tocan = array_merge($tocan, array_intersect($hallados, $otras));
-                }
-                $tocan = array_values(array_unique($tocan));
-                foreach (self::ordenar(array_map(function ($n) { return ['resolucion' => $n]; }, $tocan)) as $x) {
-                    $problemas[] = 'Primero hay que aplicar la resolución ' . $x['resolucion'] . ', que toca uno de estos predios.';
+            $otras = DB::table('igac_resoluciones as r')->join('igac_cargues as c', 'c.id', '=', 'r.id_cargue')
+                ->where('r.estado', 'pendiente')->where('c.estado', 'listo')->where('r.id', '<>', $res->id)
+                ->get(['r.id_cargue', 'r.resolucion'])->filter(function ($o) use ($miClave) {
+                    return strcmp(self::claveOrden($o->resolucion), $miClave) < 0;
+                });
+            $tocan = array_values(array_unique(array_merge([], ...array_values(self::queTocan($otras, $numeros)))));
+            foreach (self::ordenar(array_map(function ($n) { return ['resolucion' => $n]; }, $tocan)) as $x) {
+                $problemas[] = 'Primero hay que aplicar la resolución ' . $x['resolucion'] . ', que toca uno de estos predios (o eliminarla, si no se va a aplicar).';
+            }
+            // Al revés: si una más nueva ya se aplicó a este predio, aplicar esta le devolvería datos viejos. Lo decide una
+            // persona: con el aviso, "Aplicar las que no necesitan revisión" no la toma.
+            $nuevas = DB::table('igac_resoluciones')->where('estado', 'aplicada')->get(['id_cargue', 'resolucion'])->filter(function ($o) use ($miClave) {
+                return strcmp(self::claveOrden($o->resolucion), $miClave) > 0;
+            });
+            $yaCambiados = self::queTocan($nuevas, $numeros);
+            foreach ($predios as $k => $p) {
+                foreach ($p['accion'] === 'informativo' ? [] : ($yaCambiados[$p['numero_predial']] ?? []) as $n) {
+                    $predios[$k]['avisos'][] = 'La resolución ' . $n . ', más reciente, ya se aplicó a este predio. Si aplica esta, puede quedar con datos viejos.';
                 }
             }
             $aplicada = DB::table('igac_resoluciones')->where('resolucion', $res->resolucion)->where('estado', 'aplicada')->exists();
@@ -586,6 +607,25 @@ class ResolucionesIgac
             'anio' => $anioActual,
             'tiene_avisos' => collect($predios)->contains(function ($p) { return count($p['avisos']) > 0; }),
         ];
+    }
+
+    /** De esas resoluciones (id_cargue, resolucion), cuáles tocan cada número predial: ['0001...' => ['15-516-...', ...]]. */
+    private static function queTocan($resoluciones, $numeros)
+    {
+        $out = [];
+        foreach ($resoluciones->groupBy('id_cargue') as $idCargue => $suyas) {
+            $suyas = $suyas->pluck('resolucion')->flip();
+            // Por bloques: SQL Server no acepta más de 2.100 parámetros en una consulta.
+            foreach ($numeros->chunk(500) as $bloque) {
+                foreach (DB::table('igac_registro1')->where('id_cargue', $idCargue)->whereIn('numero_predial', $bloque->values()->all())
+                    ->distinct()->get(['resolucion', 'numero_predial']) as $f) {
+                    if ($suyas->has($f->resolucion)) {
+                        $out[(string) $f->numero_predial][] = $f->resolucion;
+                    }
+                }
+            }
+        }
+        return $out;
     }
 
     /** El año que se cobra hoy: el de la fecha o, si la Alcaldía todavía no lo ha creado (enero), el último creado. */
@@ -1374,11 +1414,30 @@ class ResolucionesIgac
     }
 
     /**
-     * Elimina un archivo de la lista. No borra nada: el cargue queda "eliminado" y sus resoluciones sin aplicar
-     * "eliminada", con quién y cuándo. Las que ya se aplicaron NO se tocan (2026-12-22): los predios quedan como están y
-     * ellas siguen en "Resoluciones aplicadas", con su PDF, para consultarlas o deshacerlas. Así ningún predio queda con
-     * cambios sin saber qué resolución los hizo.
+     * Elimina una resolución que está por revisar (2026-12-29). No borra nada: queda "eliminada", con quién y cuándo. Una
+     * aplicada no se elimina: ya cambió predios y primero hay que deshacerla.
      */
+    public static function eliminarPendiente($idRes, $idUsuario)
+    {
+        return DB::transaction(function () use ($idRes, $idUsuario) {
+            // Bloquea la fila: nadie la aplica mientras se elimina.
+            $res = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id', $idRes)->first(['id', 'id_cargue', 'resolucion', 'estado', 'asunto', 'fecha']);
+            if (!$res) {
+                throw new RuntimeException('La resolución no existe.');
+            }
+            if ($res->estado === 'aplicada') {
+                throw new RuntimeException('La resolución ' . $res->resolucion . ' ya está aplicada: no se puede eliminar. Si hay que quitarla, primero deshágala.');
+            }
+            if ($res->estado !== 'pendiente') {
+                throw new RuntimeException('La resolución ' . $res->resolucion . ' ya no está por revisar.');
+            }
+            self::marcarEliminadas([$res->resolucion]);
+            self::bitacora('eliminar_resolucion', ['resolucion' => $res->resolucion, 'asunto' => $res->asunto, 'fecha' => $res->fecha], $idUsuario, $res->id_cargue, $res->id);
+            return ['resolucion' => $res->resolucion];
+        });
+    }
+
+    /** Elimina todas las que están por revisar de un archivo. Las aplicadas de ese archivo no se tocan. */
     public static function eliminarCargue($idCargue, $idUsuario)
     {
         return DB::transaction(function () use ($idCargue, $idUsuario) {
@@ -1386,51 +1445,114 @@ class ResolucionesIgac
             if (!$cargue || $cargue->estado === 'eliminado') {
                 throw new RuntimeException('El archivo no existe o ya se eliminó.');
             }
-            // Bloquea sus resoluciones: nadie aplica una mientras se elimina el archivo.
-            $resoluciones = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id_cargue', $idCargue)->get();
-            $aplicadas = $resoluciones->where('estado', 'aplicada')->count();
-            DB::table('igac_resoluciones')->where('id_cargue', $idCargue)->where('estado', '<>', 'aplicada')->update(['estado' => 'eliminada', 'updated_at' => now()]);
-            DB::table('igac_cargues')->where('id', $idCargue)->update(['estado' => 'eliminado', 'updated_at' => now()]);
-            // Si este archivo había reemplazado otro (se cargó dos veces), la copia anterior vuelve a estar pendiente,
-            // con el PDF, la fecha y el asunto que tenía aquí. Si no, sus resoluciones quedarían sin poder aplicarse.
-            $devueltas = 0;
-            foreach ($resoluciones->where('estado', 'pendiente') as $r) {
-                $otra = DB::table('igac_resoluciones')->where('resolucion', $r->resolucion)->where('id_cargue', '<>', $idCargue)
-                    ->whereIn('estado', ['pendiente', 'aplicada'])->exists();
-                if ($otra) {
-                    continue;
-                }
-                $vieja = DB::table('igac_resoluciones as r')->join('igac_cargues as c', 'c.id', '=', 'r.id_cargue')
-                    ->where('r.resolucion', $r->resolucion)->where('r.estado', 'reemplazada')->where('c.estado', '<>', 'eliminado')
-                    ->orderByDesc('r.id')->select('r.*')->first();
-                if (!$vieja) {
-                    continue;
-                }
-                $cambios = ['estado' => 'pendiente', 'updated_at' => now()];
-                $pdf = $r->pdf ? self::carpetaPdf($idCargue) . '/' . basename($r->pdf) : null;
-                if ($pdf && is_file($pdf)) {
-                    $carpeta = self::carpetaPdf($vieja->id_cargue);
-                    if (!is_dir($carpeta)) {
-                        mkdir($carpeta, 0775, true);
-                    }
-                    if (copy($pdf, $carpeta . '/' . basename($r->pdf))) {
-                        $cambios['pdf'] = basename($r->pdf);
-                    }
-                }
-                if (trim((string) $r->asunto) !== '') {
-                    $cambios['asunto'] = $r->asunto;
-                }
-                if ($r->fecha) {
-                    $cambios['fecha'] = $r->fecha;
-                }
-                DB::table('igac_resoluciones')->where('id', $vieja->id)->update($cambios);
-                $devueltas++;
+            $pendientes = DB::table('igac_resoluciones')->lock('WITH(UPDLOCK, ROWLOCK)')->where('id_cargue', $idCargue)
+                ->where('estado', 'pendiente')->pluck('resolucion')->all();
+            if (!$pendientes) {
+                throw new RuntimeException('El archivo ' . $cargue->archivo . ' no tiene resoluciones por revisar.');
             }
+            self::marcarEliminadas($pendientes);
             self::bitacora('eliminar_archivo', ['archivo' => $cargue->archivo, 'cargado_el' => (string) $cargue->created_at,
-                'resoluciones' => $resoluciones->count(), 'estados' => $resoluciones->groupBy('estado')->map->count()->all(),
-                'devueltas_al_archivo_anterior' => $devueltas], $idUsuario, $idCargue);
-            return ['archivo' => $cargue->archivo, 'resoluciones' => $resoluciones->count() - $aplicadas, 'aplicadas' => $aplicadas, 'devueltas' => $devueltas];
+                'resoluciones' => count($pendientes), 'numeros' => $pendientes], $idUsuario, $idCargue);
+            return ['archivo' => $cargue->archivo, 'resoluciones' => count($pendientes)];
         });
+    }
+
+    /**
+     * Marca como eliminadas las resoluciones con esos números, con sus copias reemplazadas: si no, al eliminar la que se
+     * cargó de última volvería a salir la anterior. El archivo que se queda sin nada pasa a "eliminado".
+     */
+    private static function marcarEliminadas(array $numeros)
+    {
+        $cargues = [];
+        foreach (array_chunk($numeros, 500) as $lote) {
+            $filas = DB::table('igac_resoluciones')->whereIn('resolucion', $lote)->whereIn('estado', ['pendiente', 'reemplazada']);
+            $cargues = array_merge($cargues, (clone $filas)->distinct()->pluck('id_cargue')->all());
+            $filas->update(['estado' => 'eliminada', 'updated_at' => now()]);
+        }
+        foreach (array_unique($cargues) as $c) {
+            if (!DB::table('igac_resoluciones')->where('id_cargue', $c)->whereIn('estado', ['pendiente', 'aplicada', 'repetida', 'reemplazada'])->exists()) {
+                DB::table('igac_cargues')->where('id', $c)->update(['estado' => 'eliminado', 'updated_at' => now()]);
+            }
+        }
+    }
+
+    /** Resoluciones por revisar, de todos los archivos cargados, en el orden en que se expidieron (2026-12-29). */
+    public static function porRevisar()
+    {
+        return self::ordenar(DB::table('igac_resoluciones as r')->join('igac_cargues as c', 'c.id', '=', 'r.id_cargue')
+            ->where('r.estado', 'pendiente')->where('c.estado', 'listo')
+            ->get(['r.id', 'r.id_cargue', 'r.resolucion', 'r.fecha', 'r.asunto', 'r.predios', 'r.pdf', 'c.archivo', 'c.created_at as cargado_el']));
+    }
+
+    /**
+     * Qué pasó con un archivo recién cargado: cuántas quedaron por revisar, cuáles ya estaban aplicadas (no se listan) y
+     * cuántas reemplazaron una copia anterior.
+     */
+    public static function resumenCargue($idCargue)
+    {
+        $cargue = DB::table('igac_cargues')->where('id', $idCargue)->first();
+        if (!$cargue || $cargue->estado !== 'listo') {
+            return null;
+        }
+        $suyas = DB::table('igac_resoluciones')->where('id_cargue', $idCargue);
+        return [
+            'archivo' => $cargue->archivo, 'lineas_malas' => (int) $cargue->lineas_malas,
+            'por_revisar' => (clone $suyas)->where('estado', 'pendiente')->count(),
+            'ya_aplicadas' => collect(self::ordenar((clone $suyas)->where('estado', 'repetida')->get(['resolucion'])))->pluck('resolucion')->all(),
+            'reemplazo' => (clone $suyas)->where('estado', 'pendiente')->whereExists(function ($q) {
+                $q->select(DB::raw(1))->from('igac_resoluciones as v')->whereColumn('v.resolucion', 'igac_resoluciones.resolucion')
+                  ->whereColumn('v.id', '<', 'igac_resoluciones.id')->where('v.estado', 'reemplazada');
+            })->count(),
+        ];
+    }
+
+    /**
+     * Pagos de cada predio, para mostrarlos al revisar una resolución (2026-12-29). Solo lee.
+     *  - anio, fecha, valor, factura: el último pago registrado (el año más reciente pagado, el día y el valor de ese año).
+     *  - anio_ficha: el último año pagado que tiene el predio, que puede ser más reciente que el último pago registrado.
+     *  - historial: los últimos 5 años, del más reciente al más viejo, con su estado: pagado, debe, prescrito, anulada o
+     *    sin_registro (el año no está en predios_pagos).
+     */
+    public static function pagosDe(array $ids)
+    {
+        $hasta = self::anioEnCurso();
+        $vacio = [];
+        foreach (range($hasta, $hasta - 4) as $a) {
+            $vacio[$a] = ['anio' => $a, 'estado' => 'sin_registro', 'avaluo' => null, 'fecha' => null, 'valor' => null, 'exento' => false];
+        }
+        // Si un año tiene varias filas, manda la que dice cómo está hoy.
+        $peso = ['sin_registro' => 0, 'anulada' => 1, 'prescrito' => 2, 'debe' => 3, 'pagado' => 4];
+        $pagos = [];
+        foreach (array_chunk(array_values(array_unique(array_filter(array_map('intval', $ids)))), 500) as $lote) {
+            foreach (DB::table('predios')->whereIn('id', $lote)->pluck('ultimo_anio_pago', 'id') as $id => $anio) {
+                $pagos[(int) $id] = ['anio_ficha' => (int) $anio ?: null, 'anio' => null, 'fecha' => null, 'valor' => null, 'exento' => false, 'factura' => '', 'historial' => $vacio];
+            }
+            // En orden: el último que pasa por cada predio es el más reciente. (En una sola consulta con predios, SQL Server
+            // tardaba 8 s con los 251 predios de la 864; así, 0,2.)
+            foreach (DB::table('predios_pagos')->whereIn('id_predio', $lote)->orderBy('ultimo_anio')->orderBy('id')
+                ->get(['id_predio', 'ultimo_anio', 'fecha_pago', 'valor_pago', 'factura_pago', 'pagado', 'anulada', 'prescrito', 'exencion', 'avaluo']) as $f) {
+                $id = (int) $f->id_predio;
+                $a = (int) $f->ultimo_anio;
+                if (!isset($pagos[$id])) {
+                    continue;
+                }
+                $estado = (int) $f->anulada !== 0 ? 'anulada' : ((int) $f->pagado !== 0 ? 'pagado' : ((int) $f->prescrito !== 0 ? 'prescrito' : 'debe'));
+                // Los pagos viejos sin día quedaron con 1899 o 1900.
+                $dia = $estado === 'pagado' ? substr((string) $f->fecha_pago, 0, 10) : '';
+                $pago = ['fecha' => $dia > '1901' ? $dia : null, 'valor' => $estado === 'pagado' ? (float) $f->valor_pago : null,
+                    'exento' => (int) $f->exencion !== 0];
+                if ($estado === 'pagado') {
+                    $pagos[$id] = ['anio' => $a, 'factura' => trim((string) $f->factura_pago)] + $pago + $pagos[$id];
+                }
+                if (isset($vacio[$a]) && $peso[$estado] >= $peso[$pagos[$id]['historial'][$a]['estado']]) {
+                    $pagos[$id]['historial'][$a] = ['anio' => $a, 'estado' => $estado, 'avaluo' => (float) $f->avaluo] + $pago;
+                }
+            }
+        }
+        foreach ($pagos as $id => $p) {
+            $pagos[$id]['historial'] = array_values($p['historial']);
+        }
+        return $pagos;
     }
 
     /**
@@ -1794,7 +1916,7 @@ class ResolucionesIgac
     /* ======================================================================== buscar un predio en las resoluciones (2026-12-22) */
 
     /**
-     * En qué resoluciones está un predio: por código predial (o parte), código anterior o matrícula. Para responder
+     * En qué resoluciones aplicadas está un predio: por código predial (o parte), código anterior o matrícula. Para responder
      * cuándo se canceló, cuándo nació o qué le cambió una resolución. Una fila por resolución y predio.
      */
     public static function buscarPredioEnResoluciones($texto, $tope = 60)
@@ -1811,8 +1933,8 @@ class ResolucionesIgac
             SELECT TOP " . ((int) $tope + 1) . " r.id, r.resolucion, r.fecha, r.asunto, r.estado, r.aplicada_en, r.pdf, x.numero_predial
               FROM (SELECT id_cargue, resolucion, numero_predial FROM igac_registro1 WHERE numero_predial LIKE ? OR predial_anterior LIKE ?
                     UNION SELECT id_cargue, resolucion, numero_predial FROM igac_registro2 WHERE numero_predial LIKE ? OR predial_anterior LIKE ?$matricula) x
-              JOIN igac_resoluciones r ON r.id_cargue = x.id_cargue AND r.resolucion = x.resolucion AND r.estado IN ('aplicada', 'pendiente')
-             ORDER BY CASE r.estado WHEN 'aplicada' THEN 0 ELSE 1 END, r.fecha DESC, r.id DESC, x.numero_predial",
+              JOIN igac_resoluciones r ON r.id_cargue = x.id_cargue AND r.resolucion = x.resolucion AND r.estado = 'aplicada'
+             ORDER BY r.fecha DESC, r.id DESC, x.numero_predial",
             array_merge([$como, $como, $como, $como], $matricula !== '' ? [$como] : []));
         $hayMas = count($hallados) > $tope;
         $out = [];

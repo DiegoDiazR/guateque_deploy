@@ -25,17 +25,11 @@ class IgacArchivoController extends Controller
         $idOpcion = DB::table('opciones')->where('url', 'registro_resolucion_igac')->value('id');
         $opcion = DB::table('opciones')->where('id', $idOpcion)->first();
         if (!ResolucionesIgac::instalado()) {
-            return view('ResolucionesIgac.archivo', ['opcion' => $opcion, 'instalado' => false, 'cargues' => collect(), 'aplicadas' => collect(),
-                'cargue' => null, 'resoluciones' => collect(), 'puedeAplicar' => false, 'resumen' => []]);
+            return view('ResolucionesIgac.archivo', ['opcion' => $opcion, 'instalado' => false, 'aplicadas' => collect(), 'pendientes' => collect(),
+                'archivos' => collect(), 'cargado' => null, 'puedeAplicar' => false]);
         }
-        // Los archivos eliminados ya no se ofrecen (2026-12-17).
-        $cargues = DB::table('igac_cargues')->where('estado', '<>', 'eliminado')->orderByDesc('id')->limit(15)->get();
-        $idCargue = (int) $request->query('cargue', optional($cargues->first())->id);
-        $cargue = $cargues->firstWhere('id', $idCargue) ?: DB::table('igac_cargues')->where('id', $idCargue)->where('estado', '<>', 'eliminado')->first();
-        $resoluciones = $cargue
-            ? collect(ResolucionesIgac::ordenar(DB::table('igac_resoluciones')->where('id_cargue', $cargue->id)->get()))
-            : collect();
-        $resumen = $resoluciones->groupBy('estado')->map->count()->all();
+        // Una sola lista con lo que falta por revisar, de todos los archivos (2026-12-29). Lo aplicado va aparte, abajo.
+        $pendientes = collect(ResolucionesIgac::porRevisar());
 
         // Listado de las resoluciones que ya se aplicaron a los predios (de todos los archivos), la más reciente primero.
         $aplicadas = DB::table('igac_resoluciones as r')
@@ -49,10 +43,10 @@ class IgacArchivoController extends Controller
             'aplicadas' => $aplicadas,
             'opcion' => $opcion,
             'instalado' => true,
-            'cargues' => $cargues,
-            'cargue' => $cargue,
-            'resoluciones' => $resoluciones,
-            'resumen' => $resumen,
+            'pendientes' => $pendientes,
+            // Los archivos que trajeron varias se pueden eliminar de una vez.
+            'archivos' => $pendientes->groupBy('id_cargue')->filter(function ($g) { return $g->count() > 1; }),
+            'cargado' => $request->query('cargue') ? ResolucionesIgac::resumenCargue((int) $request->query('cargue')) : null,
             'puedeAplicar' => Permisos::puede('igac.aplicar'),
             'idOpcion' => base64_encode((string) $idOpcion),
         ]);
@@ -104,14 +98,15 @@ class IgacArchivoController extends Controller
         });
     }
 
-    public function pdf(Request $request, $id)
+    /** Sin id de cargue, el PDF va a la resolución de su número: la que está por revisar o, si no hay, la aplicada. */
+    public function pdf(Request $request, $id = null)
     {
         return $this->responder(function () use ($request, $id) {
             $archivo = $request->file('pdf');
             if (!$archivo || !$archivo->isValid()) {
                 throw new RuntimeException('No llegó el PDF (puede ser más grande de lo que deja el servidor).');
             }
-            $r = ResolucionesIgac::guardarPdf((int) $id, $archivo->getClientOriginalName(), file_get_contents($archivo->getRealPath()));
+            $r = ResolucionesIgac::guardarPdf($id === null ? null : (int) $id, $archivo->getClientOriginalName(), file_get_contents($archivo->getRealPath()));
             if (!$r['ok']) {
                 throw new RuntimeException($r['mensaje']);
             }
@@ -142,6 +137,10 @@ class IgacArchivoController extends Controller
             $plan['archivo'] = ResolucionesIgac::archivoDe($plan['resolucion']);
             $plan['aplicado'] = ResolucionesIgac::aplicadoDe($plan['resolucion']);
             $plan['historial'] = ResolucionesIgac::historial((int) $id);
+            // Último pago e histórico de cada predio y, en los nuevos, los del predio de donde vienen (2026-12-29).
+            $partes = collect($plan['predios'])->merge(array_values((array) $plan['aplicado']));
+            $plan['pagos'] = (object) ResolucionesIgac::pagosDe($partes->pluck('id_predio')
+                ->merge($partes->pluck('origen')->filter()->flatten(1)->pluck('id_predio'))->filter()->all());
             $plan['campos_registro'] = array_map(function ($x) { return $x[0]; }, ResolucionesIgac::CAMPOS_REGISTRO);
             return $plan;
         });
@@ -164,26 +163,28 @@ class IgacArchivoController extends Controller
     {
         return $this->responder(function () use ($request, $id) {
             ResolucionesIgac::deshacer((int) $id, $request->session()->get('userid'));
-            return ['mensaje' => 'Resolución deshecha: los predios quedaron como estaban.'];
+            // Si su archivo se había eliminado, no vuelve a la lista: se dice, para que no la busquen ahí.
+            $res = DB::table('igac_resoluciones')->where('id', (int) $id)->first(['resolucion', 'estado']);
+            $vuelve = $res->estado === 'pendiente' || DB::table('igac_resoluciones')->where('resolucion', $res->resolucion)->where('estado', 'pendiente')->exists();
+            return ['mensaje' => 'Resolución deshecha: los predios quedaron como estaban.' . ($vuelve ? '' : ' Su archivo ya se había eliminado: para aplicarla otra vez hay que volver a cargarlo.')];
         });
     }
 
-    /** Aplica en orden todas las pendientes que no tengan problemas ni pidan datos (las de predios nuevos se hacen una a una). */
-    public function aplicarTodas(Request $request, $id)
+    /** Aplica en orden todas las que están por revisar y no tienen problemas ni piden datos (las de predios nuevos se hacen una a una). */
+    public function aplicarTodas(Request $request)
     {
         @set_time_limit(600);
-        return $this->responder(function () use ($request, $id) {
+        return $this->responder(function () use ($request) {
             $hechas = 0;
             $saltadas = [];
-            $pendientes = ResolucionesIgac::ordenar(DB::table('igac_resoluciones')->where('id_cargue', (int) $id)->where('estado', 'pendiente')->get());
-            foreach ($pendientes as $res) {
-                $plan = ResolucionesIgac::plan($res->id);
-                // Las que tienen avisos (código que cambia, predio anulado que vuelve...) las mira una persona.
-                if (!$plan['puede_aplicar'] || $plan['pide_datos'] || $plan['tiene_avisos'] || !$res->fecha || trim((string) $res->asunto) === '') {
-                    $saltadas[] = $res->resolucion;
-                    continue;
-                }
+            foreach (ResolucionesIgac::porRevisar() as $res) {
                 try {
+                    $plan = ResolucionesIgac::plan($res->id);
+                    // Las que tienen avisos (código que cambia, predio anulado que vuelve...) las mira una persona.
+                    if (!$plan['puede_aplicar'] || $plan['pide_datos'] || $plan['tiene_avisos'] || !$res->fecha || trim((string) $res->asunto) === '') {
+                        $saltadas[] = $res->resolucion;
+                        continue;
+                    }
                     ResolucionesIgac::aplicar($res->id, $request->session()->get('userid'));
                     $hechas++;
                 } catch (RuntimeException $e) {
@@ -198,18 +199,25 @@ class IgacArchivoController extends Controller
         });
     }
 
-    /** Elimina un archivo de la lista. Lo que ya se aplicó sigue aplicado y se puede consultar o deshacer (2026-12-22). */
+    /** Elimina una resolución que está por revisar (2026-12-29). Una aplicada no se elimina: se deshace. */
+    public function eliminar(Request $request, $id)
+    {
+        return $this->responder(function () use ($request, $id) {
+            $r = ResolucionesIgac::eliminarPendiente((int) $id, $request->session()->get('userid'));
+            return ['mensaje' => 'Resolución ' . $r['resolucion'] . ' eliminada. Ningún predio cambió.'];
+        });
+    }
+
+    /** Elimina todas las que están por revisar de un archivo; las aplicadas no se tocan. */
     public function eliminarCargue(Request $request, $id)
     {
         return $this->responder(function () use ($request, $id) {
             $r = ResolucionesIgac::eliminarCargue((int) $id, $request->session()->get('userid'));
-            return ['mensaje' => 'Archivo ' . $r['archivo'] . ' eliminado de la lista (' . $r['resoluciones'] . ' resolución(es) sin aplicar). Ningún predio cambió.'
-                . ($r['aplicadas'] ? ' ' . $r['aplicadas'] . ' ya aplicada(s) siguen en "Resoluciones aplicadas".' : '')
-                . ($r['devueltas'] ? ' ' . $r['devueltas'] . ' resolución(es) que este archivo había reemplazado vuelven a estar pendientes en el archivo anterior.' : '')];
+            return ['mensaje' => $r['resoluciones'] . ' resolución(es) por revisar de ' . $r['archivo'] . ' eliminada(s). Ningún predio cambió.'];
         });
     }
 
-    /** En qué resoluciones está un predio (2026-12-22). */
+    /** En qué resoluciones aplicadas está un predio (2026-12-22). */
     public function buscar(Request $request)
     {
         return $this->responder(function () use ($request) {
