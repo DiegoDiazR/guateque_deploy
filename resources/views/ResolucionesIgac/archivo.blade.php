@@ -212,6 +212,7 @@
 <script>
 (function () {
     var PUEDE = {{ $puedeAplicar ? 'true' : 'false' }};
+    var ES_ADMIN = {{ \App\Support\Permisos::tipoActual() === \App\Support\Permisos::TIPO_ADMINISTRADOR ? 'true' : 'false' }};
     var token = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
     var LOTE = 500;
 
@@ -445,6 +446,14 @@
                (tr.quedan.length ? '<p>Se quedaron en este predio: ' + esc(listaAnios(tr.quedan)) + '.</p>' : '');
     }
 
+    // Los años en cobro coactivo que se quedaron en el predio cancelado los factura el Administrador en su pantalla (2026-12-29).
+    function enlaceCoactivo(hecho, deuda, plan) {
+        if (!ES_ADMIN || !hecho || plan.resolucion.estado !== 'aplicada') return '';
+        var quedan = hecho.traslado ? hecho.traslado.quedan : null;
+        var co = ((deuda || {}).en_coactivo || []).filter(function (a) { return !quedan || quedan.map(Number).indexOf(Number(a)) >= 0; });
+        return co.length ? '<p class="m-t-10"><a class="btn btn-default btn-outline btn-sm" href="/predios_cancelados/coactivo?predio=' + Number(hecho.id_predio) + '">Facturar los años en cobro coactivo</a></p>' : '';
+    }
+
     // El predio que se cancela, con todos sus datos (2026-12-21). De una resolución aplicada, como estaba ese día.
     function pintarFichaCancelado(p, plan, hecho) {
         var f = (hecho && hecho.ficha) || p.ficha;
@@ -453,7 +462,7 @@
         var titulo = !hecho ? 'Datos del predio hoy' : (hecho.ficha ? 'Datos del predio cuando se aplicó la resolución' : 'Datos del predio hoy (la resolución se aplicó antes de que el sistema guardara cómo estaba)');
         return '<div class="igac-cols igac-ficha"><div><h6>' + titulo + '</h6><table class="igac-cambios"><tbody>' +
             plan.campos_ficha.map(function (c) { return '<tr><td>' + esc(plan.nombres[c] || c) + '</td><td>' + valorCampo(c, f.campos[c]) + '</td></tr>'; }).join('') +
-            '</tbody></table></div><div><h6>Propietarios</h6>' + listaPropietarios(f.propietarios) + '<h6 class="m-t-10">' + (hecho && hecho.ficha ? 'Lo que debía ese día' : 'Lo que debe hoy') + '</h6>' + textoDeuda(f.deuda, !hecho) + textoTraslado(hecho) + '</div></div>';
+            '</tbody></table></div><div><h6>Propietarios</h6>' + listaPropietarios(f.propietarios) + '<h6 class="m-t-10">' + (hecho && hecho.ficha ? 'Lo que debía ese día' : 'Lo que debe hoy') + '</h6>' + textoDeuda(f.deuda, !hecho) + textoTraslado(hecho) + enlaceCoactivo(hecho, f.deuda, plan) + '</div></div>';
     }
 
     // Vigencias que se le pueden crear al predio nuevo: las que debe el que se cancela, para escogerlas una por una (2026-12-22).

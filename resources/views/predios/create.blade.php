@@ -419,6 +419,9 @@
                                                                 <li style="display: none;"><a id="btn_batch" href="#" data-toggle="modal" data-target="#modal-batch" data-backdrop="static" data-keyboard="false">Procesar c&aacute;lculo batch</a></li>
                                                                 <li class="divider"></li>
                                                                 <li><a id="btn_cartera" href="#">Reporte de cartera</a></li>
+                                                                @if(\App\Support\Permisos::tipoActual() === \App\Support\Permisos::TIPO_ADMINISTRADOR)
+                                                                <li><a href="/predios_cancelados/coactivo">Predios cancelados en cobro coactivo</a></li>
+                                                                @endif
                                                             </ul>
                                                             <p class="text-muted batch_message" style="text-align: justify;{{ !$batchs ? print('display: none;') : ''}}">
                                                                 <span class="alert alert-warning" style="display: block;">

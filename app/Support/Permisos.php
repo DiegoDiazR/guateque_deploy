@@ -43,8 +43,8 @@ class Permisos
     private static $cache = [];
     private static $hayTabla = null;
 
-    /** Pantallas que solo usa el Administrador: con ellas cualquiera podría darse más permisos. */
-    const SOLO_ADMINISTRADOR = ['registro_usuarios', 'registro_roles'];
+    /** Pantallas que solo usa el Administrador: con las dos primeras cualquiera podría darse más permisos. */
+    const SOLO_ADMINISTRADOR = ['registro_usuarios', 'registro_roles', 'coactivo_cancelados'];
 
     private static $tipoSesion = [];
 

@@ -34,7 +34,9 @@
     if (!$hayAcumulada && count($aniosFilas) > 0) {
         $vigencias = min($aniosFilas) == max($aniosFilas) ? (string) min($aniosFilas) : min($aniosFilas) . ' a ' . max($aniosFilas);
     }
-    $variasVigencias = strpos($vigencias, ' a ') !== false;
+    // Años que no son seguidos (cobro coactivo de un predio cancelado): se dicen uno por uno.
+    if (!empty($predio->anios_salteados)) { $vigencias = trim((string) $predio->anios_a_pagar); }
+    $variasVigencias = !empty($predio->anios_salteados) || strpos($vigencias, ' a ') !== false;
 
     // Filas: cada una debe sumar su total. Lo que no cabe en las columnas de la hoja (saldos, notas,
     // otros conceptos) va en "Otros", que solo aparece si algún predio lo necesita.

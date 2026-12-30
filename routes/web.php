@@ -11,6 +11,7 @@ use App\Http\Controllers\BancosController;
 use App\Http\Controllers\ChangePasswordController;
 use App\Http\Controllers\ClasesMutacionController;
 use App\Http\Controllers\ClasesPredioController;
+use App\Http\Controllers\CoactivoCanceladosController;
 use App\Http\Controllers\ConceptosPredioController;
 use App\Http\Controllers\DescuentosController;
 use App\Http\Controllers\ErrorRequestController;
@@ -232,6 +233,12 @@ Route::post('/store/predios_datos_acuerdos_pago', [PrediosController::class, 'st
 Route::post('/store/predios_datos_abonos', [PrediosController::class, 'store_predios_datos_abonos'])->middleware('permiso:predios.abonos');
 //procesos_historicos
 Route::post('/store/predios_datos_procesos_historicos', [PrediosController::class, 'store_predios_datos_procesos_historicos'])->middleware('permiso:predios.procesos');
+
+// Años en cobro coactivo que se quedaron en un predio cancelado: los factura solo el Administrador (2026-12-29)
+Route::middleware(['checkdb', 'opcion:coactivo_cancelados'])->group(function () {
+    Route::get('predios_cancelados/coactivo', [CoactivoCanceladosController::class, 'index']);
+    Route::post('predios_cancelados/coactivo/{id}/factura', [CoactivoCanceladosController::class, 'facturar'])->where('id', '[0-9]+');
+});
 
 //PrediosExencionesController
 Route::get('registro_exencion/{id}', [PrediosExencionesController::class, 'create'])->middleware(['checkdb', 'opcion']);

@@ -39,6 +39,37 @@ use App\Http\Controllers\QrCodeHelper;
 
 class PrediosController extends Controller
 {
+    /** Las facturas son de predios activos (1). Solo cambia a 0 en facturaPredioCancelado y al reimprimir una ya pagada. */
+    private $estadoPredio = 1;
+
+    /** Factura de un predio cancelado: solo las vigencias de 'ids'. Null = la de siempre. */
+    private $soloVigencias = null;
+
+    /**
+     * Factura de las vigencias en cobro coactivo que se quedaron en un predio cancelado (2026-12-29). La llama
+     * CoactivoCanceladosController, que ya revisó que sea el Administrador y qué años se pueden facturar. Es la misma
+     * factura de siempre (cálculo, número y formato), pero solo con esas vigencias.
+     */
+    public function facturaPredioCancelado(Request $request, $id, array $vigencias, $fecha_pago, $propietario) {
+        $this->estadoPredio = 0;
+        $this->soloVigencias = $vigencias;
+        try {
+            return $this->generate_factura_pdf_vigencias($request, $id, 0, $vigencias['ini'], $vigencias['fin'], $fecha_pago, 0, $propietario);
+        } finally {
+            $this->estadoPredio = 1;
+            $this->soloVigencias = null;
+        }
+    }
+
+    /** En un predio cancelado los años de una factura pueden no ser seguidos: se dicen uno por uno, no como un rango. */
+    private function aniosSalteados($predio, $pagos) {
+        $anios = $pagos->pluck('ultimo_anio')->map(function ($a) { return (int) $a; })->unique();
+        if ($this->estadoPredio === 0 && $anios->max() - $anios->min() + 1 > $anios->count()) {
+            $predio->anios_a_pagar = \App\Support\CoactivoCancelados::texto($anios->all());
+            $predio->anios_salteados = true;
+        }
+    }
+
     /**
      * Display a listing of the resource.
      *
@@ -1172,6 +1203,11 @@ class PrediosController extends Controller
             return redirect('/');
         }
 
+        // Reimprimir (informativa) lo que ya se pagó en un predio cancelado: solo el Administrador. No cambia nada en la base.
+        $this->estadoPredio = intval($informativa) == 1 && ctype_digit((string) $anios) && \App\Support\Permisos::tipoActual() === \App\Support\Permisos::TIPO_ADMINISTRADOR
+            && DB::table('predios')->where('id', $id)->where('estado', 0)->exists()
+            && DB::table('predios_pagos')->where('id_predio', $id)->where('ultimo_anio', $anios)->where('pagado', '<>', 0)->whereNotNull('factura_pago')->whereRaw('ISNULL(anulada, 0) = 0')->exists() ? 0 : 1;
+
         if (count(explode(',', $anios)) > 1 || $vigencias == 1) {
             if (count(explode(',', $anios)) == 1) {
                 $anio_ini = explode(',', $anios)[0];
@@ -1373,7 +1409,7 @@ class PrediosController extends Controller
 
                 ->select(DB::raw('predios.*, zonas.descripcion'))
 
-                ->where('predios.estado', 1)
+                ->where('predios.estado', $this->estadoPredio)
                 ->where('predios.id', $id)
                 ->get();
 
@@ -1383,7 +1419,7 @@ class PrediosController extends Controller
                                             ->join('propietarios', 'propietarios.id', '=', 'predios_propietarios.id_propietario')
                                             ->join('zonas', 'zonas.id', '=', 'predios.id_zona')
                         ->select(DB::raw('predios_propietarios.id_predio, STRING_AGG(TRIM(propietarios.nombre), \'<br />\') AS propietarios, STRING_AGG(propietarios.identificacion, \'<br />\') AS identificaciones'))
-                        ->where('predios.estado', 1)
+                        ->where('predios.estado', $this->estadoPredio)
                         ->where('predios.id', $id)
                         ->where('predios_propietarios.jerarquia', '001')
                         ->groupBy('predios_propietarios.id_predio')
@@ -1394,7 +1430,7 @@ class PrediosController extends Controller
                                             ->join('propietarios', 'propietarios.id', '=', 'predios_propietarios.id_propietario')
                                             ->join('zonas', 'zonas.id', '=', 'predios.id_zona')
                         ->select(DB::raw('predios_propietarios.id_predio, STRING_AGG(TRIM(propietarios.nombre), \'<br />\') AS propietarios, STRING_AGG(propietarios.identificacion, \'<br />\') AS identificaciones'))
-                        ->where('predios.estado', 1)
+                        ->where('predios.estado', $this->estadoPredio)
                         ->where('predios.id', $id)
                         ->where('predios_propietarios.id', $propietario)
                         ->groupBy('predios_propietarios.id_predio')
@@ -1573,6 +1609,7 @@ class PrediosController extends Controller
                         $predio->anios_a_pagar = $minAnioCalculado->min_anio_calculo . ' A ' . $anio_ini;
                     }
                 }
+                $this->aniosSalteados($predio, $pagos_pendientes);
 
                 $suma_total[0] = 0;
                 $suma_total[1] = 0;
@@ -1853,6 +1890,7 @@ class PrediosController extends Controller
             $ultimo_anio_pagar = DB::table('predios_pagos')
                                     ->where('id_predio', $id)
                                     ->where('ultimo_anio', $anios)
+                                    ->when($this->soloVigencias, function ($q) { $q->whereIn('id', $this->soloVigencias['ids']); })
                                     // ->where('pagado', '<>', 0) // 0: Pendiente, -1: Pagado
                                     ->first();
 
@@ -1899,6 +1937,7 @@ class PrediosController extends Controller
                                         ->where('id_predio', $id)
                                         ->where('ultimo_anio', $anios)
                                         ->where('pagado', 0)
+                                        ->when($this->soloVigencias, function ($q) { $q->whereIn('id', $this->soloVigencias['ids']); })
                                         ->first();
                 }
             }
@@ -1961,8 +2000,9 @@ class PrediosController extends Controller
 
                     $numero_factura = $currentYear . (str_pad($ultimo_numero_factura, 5, "0", STR_PAD_LEFT));
 
-                    // Configurar informacion del ultimo año a pagar
-                    if(count($submit) > 0) {
+                    // Configurar informacion del ultimo año a pagar: es la fila que ya se volvió a leer después del cálculo
+                    // ($submit[0] es la del primer año del rango, no la del último)
+                    if(count($submit) > 0 && $ultimo_anio_pagar == null) {
                         $ultimo_anio_pagar = $submit[0];
                     }
 
@@ -1996,7 +2036,7 @@ class PrediosController extends Controller
 
                 ->select(DB::raw('predios.*, zonas.descripcion'))
 
-                ->where('predios.estado', 1)
+                ->where('predios.estado', $this->estadoPredio)
                 ->where('predios.id', $id)
                 ->get();
 
@@ -2006,7 +2046,7 @@ class PrediosController extends Controller
                                             ->join('propietarios', 'propietarios.id', '=', 'predios_propietarios.id_propietario')
                                             ->join('zonas', 'zonas.id', '=', 'predios.id_zona')
                         ->select(DB::raw('predios_propietarios.id_predio, STRING_AGG(TRIM(propietarios.nombre), \'<br />\') AS propietarios, STRING_AGG(propietarios.identificacion, \'<br />\') AS identificaciones'))
-                        ->where('predios.estado', 1)
+                        ->where('predios.estado', $this->estadoPredio)
                         ->where('predios.id', $id)
                         ->where('predios_propietarios.jerarquia', '001')
                         ->groupBy('predios_propietarios.id_predio')
@@ -2017,7 +2057,7 @@ class PrediosController extends Controller
                                         ->join('propietarios', 'propietarios.id', '=', 'predios_propietarios.id_propietario')
                                         ->join('zonas', 'zonas.id', '=', 'predios.id_zona')
                     ->select(DB::raw('predios_propietarios.id_predio, STRING_AGG(TRIM(propietarios.nombre), \'<br />\') AS propietarios, STRING_AGG(propietarios.identificacion, \'<br />\') AS identificaciones'))
-                    ->where('predios.estado', 1)
+                    ->where('predios.estado', $this->estadoPredio)
                     ->where('predios.id', $id)
                     ->where('predios_propietarios.id', $propietario)
                     ->groupBy('predios_propietarios.id_predio')
@@ -2153,6 +2193,7 @@ class PrediosController extends Controller
                         $pagos_pendientes = DB::table('predios_pagos')
                                         ->where('id_predio', $id)
                                         ->where('pagado', 0)
+                                        ->when($this->soloVigencias, function ($q) { $q->whereIn('id', $this->soloVigencias['ids']); })
                                         ->whereBetween('ultimo_anio', array(
                                             $anio_ini,
                                             $anio_fin
@@ -2166,6 +2207,7 @@ class PrediosController extends Controller
                         $pagos_pendientes = DB::table('predios_pagos')
                                             ->where('id_predio', $id)
                                             ->where('pagado', 0)
+                                            ->when($this->soloVigencias, function ($q) { $q->whereIn('id', $this->soloVigencias['ids']); })
                                             ->whereBetween('ultimo_anio', array(
                                                 $anio_ini,
                                                 $anio_fin
@@ -2188,6 +2230,7 @@ class PrediosController extends Controller
                                         ->orderBy('ultimo_anio', 'asc')
                                         ->get();
                 }
+                $this->aniosSalteados($predio, $pagos_pendientes);
 
                 $suma_total[0] = 0;
                 $suma_total[1] = 0;

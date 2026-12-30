@@ -80,6 +80,23 @@ Hecho y probado en la copia local (base de Guateque + archivo de Paipa de diciem
 - "Agregar PDF" (`POST igac/pdf`) busca la resolución por el número del nombre del PDF.
 - Sin cambios en la base de datos.
 
+## Años en cobro coactivo de un predio cancelado (2026-12-29)
+
+- Pantalla `predios_cancelados/coactivo` ("Predios > Otras operaciones > Predios cancelados en cobro coactivo"), **solo para el
+  Administrador**: está en `Permisos::SOLO_ADMINISTRADOR`, así que ningún rol la puede recibir. También se llega desde la tarjeta del predio
+  cancelado de una resolución aplicada. `App\Support\CoactivoCancelados` decide qué se puede facturar; no necesita cambios en la base.
+- Se factura lo que está pendiente, en cobro coactivo (`estado_moroso = 5`), sin anular ni prescribir y sin acuerdo de pago. Los años que
+  comparten una factura van juntos y conservan su número, salvo que ese número también lo tengan otros años (prescritos o que pasaron al
+  predio nuevo) u otro predio: ahí salen con uno nuevo, porque el pago marca todo lo que tenga el número. Los que no tienen factura se
+  escogen, aunque no sean seguidos. No deja facturar si ese número ya tiene un pago o si el año tiene un pago a medias.
+- La factura es la de siempre (`PrediosController::facturaPredioCancelado` llama a `generate_factura_pdf_vigencias` con las vigencias
+  exactas). El cálculo recorre todo el rango: `sinTocarLosDemas` deja como estaban los años que no van en la factura.
+- El pago entra por el número de la factura, como cualquier otro. El Administrador puede reimprimir desde Pagos una que ya se pagó.
+- La pantalla Predios y el portal de pagos no cambian: siguen viendo solo predios activos.
+- Con "¿Facturar vigencias específicas?" (predios activos), la primera impresión toma el total de la fila del último año, que se vuelve a
+  leer después del cálculo: queda igual en la vista previa, la primera impresión y las siguientes (2026-12-30).
+- Prueba: `probar_2026_12_29_coactivo_cancelados.php`.
+
 ## Pendiente de decidir (Juan / Secretaría)
 
 - Tarifas automáticas (por estrato, uso y avalúo en salarios mínimos): se diseñan y se revisan en una reunión con la Secretaría. Dicho
@@ -88,7 +105,6 @@ Hecho y probado en la copia local (base de Guateque + archivo de Paipa de diciem
 - Los avalúos de 2027 que ya traen las resoluciones: el año 2027 no está creado en el sistema. Falta definir cuándo y cómo entran.
 - Resolución 864 (251 predios que pasan de lote a construidos y solo traen el avalúo de 2027): si queda para 2027 y con qué tarifa.
 - Histórico de los últimos 5 años en los predios nuevos: ya se muestra el del predio anterior; falta saber si además hay que copiarlo.
-- Cómo se cobran los años en cobro coactivo que se quedan en un predio cancelado: la factura y el portal solo ven predios activos.
 
 ## Pruebas (carpeta `scripts_local`, no va al repositorio)
 
